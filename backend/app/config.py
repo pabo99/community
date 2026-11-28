@@ -115,6 +115,32 @@ class Settings(BaseSettings):
             )
         return self
 
+    # --- Scheduler (M1-12b) --------------------------------------------------
+    # Shared with the API: an invalid SCHEDULER_* value also fails API startup.
+    scheduler_demo_enabled: bool = False
+    scheduler_demo_interval_seconds: int = Field(default=60, ge=10, le=86400)
+    scheduler_shutdown_timeout_seconds: float = Field(default=10.0, gt=0)
+    scheduler_enqueue_max_attempts: int = Field(default=5, ge=1, le=10)
+    scheduler_db_retry_base_seconds: float = Field(default=1.0, gt=0)
+    scheduler_db_retry_cap_seconds: float = Field(default=10.0, gt=0)
+    scheduler_log_level: str = "INFO"
+
+    @field_validator("scheduler_log_level")
+    @classmethod
+    def _validate_scheduler_log_level(cls, value: str) -> str:
+        level = value.strip().upper()
+        if level not in _LOG_LEVELS:
+            raise ValueError("SCHEDULER_LOG_LEVEL must be one of " + ", ".join(sorted(_LOG_LEVELS)))
+        return level
+
+    @model_validator(mode="after")
+    def _validate_scheduler_retry_bounds(self) -> Settings:
+        if self.scheduler_db_retry_cap_seconds < self.scheduler_db_retry_base_seconds:
+            raise ValueError(
+                "SCHEDULER_DB_RETRY_CAP_SECONDS must be >= SCHEDULER_DB_RETRY_BASE_SECONDS"
+            )
+        return self
+
     @property
     def superadmin_github_id_list(self) -> list[str]:
         """Parsed, trimmed list of configured superadmin GitHub numeric ids."""

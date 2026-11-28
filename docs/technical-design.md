@@ -210,6 +210,18 @@ Workers must recover safely from abandoned `RUNNING` jobs after crashes/restarts
 - The key is the identity of the logical occurrence. `job_type`, `payload`, `max_attempts` and `run_at` of a duplicate call are not compared or applied: conflicting payloads for the same key are ignored and the first writer wins. A concurrent second session blocks until the first transaction commits (then reports a duplicate) or rolls back (then inserts).
 - Deduplication is guaranteed only while the row carrying the key is retained. There is no job retention/cleanup yet; if old jobs are purged, the same key could be enqueued again. Downgrading the migration discards all dedup keys.
 
+### Scheduler foundation (implemented in M1-12b)
+
+Package `app.scheduler` (no import-time side effects; the process runner and CLI come in M1-12c). APScheduler is only a job *producer*: each fire calls `JobQueue.enqueue_once`.
+
+- **Registry.** Schedules are code-defined, immutable `ScheduleDefinition` values (`build_schedules`). The registry is empty unless `SCHEDULER_DEMO_ENABLED=true` (default false), which adds one `demo.deterministic.periodic` schedule. Ids match `^[a-z0-9][a-z0-9._-]{0,63}$` (no `:`), intervals are 10..86400 s and `1 <= misfire_grace < interval`. Job types must already be registered via `register_job_definitions()`.
+- **UTC only.** Triggers are `IntervalTrigger` anchored at the Unix epoch in UTC, so fire times lie on the epoch-aligned grid.
+- **Slot identity.** slot = `floor(epoch_seconds / interval) * interval` (UTC). The dedup key is `<schedule_id>:<YYYYmmddTHHMMSSZ>`. The clock is read once at callback entry; slot and key are reused unchanged on every retry, even across the next interval boundary.
+- **Delayed callbacks.** APScheduler 3.x passes no scheduled time to plain callables, so the slot is inferred from the clock at entry. APScheduler drops runs later than `misfire_grace_time` before invoking the callable, and `grace < interval` makes an accepted callback floor to its own slot. A defensive guard returns `MISSED` (nothing enqueued) if the callback starts more than the grace after its slot start.
+- **Limitations.** Clock skew is tolerated only up to the grace. Coalesced or delayed runs collapse into one callback attributed to the current slot. Missed slots are never recovered. Behavior is per process: cross-instance duplicates are prevented by the database dedup key, not by APScheduler.
+- **Retries and stop.** Only `SQLAlchemyError` is retried: at most `SCHEDULER_ENQUEUE_MAX_ATTEMPTS` attempts with delay `min(base * 2**n, cap)`, waiting on the stop event. The first attempt always runs; if stop is set after a failure, retrying aborts (`STOPPED`). Validation errors are not retried (`REJECTED`). `fire` never raises. Logs never contain payloads, exception messages or URLs.
+- **Retention caveat.** Deduplication is guaranteed only while the job row carrying the dedup key is retained; purging old jobs could allow the same slot to be enqueued again.
+
 ### Worker (implemented in M1-11c)
 
 - The worker is a separate process (`python -m app.cli.worker`, Compose `worker` service) using the backend image. The API and worker both call `register_job_definitions()` at startup, so payload types are registered explicitly in each process. Handlers are registered only in the worker (`app.worker`).

@@ -40,5 +40,10 @@ def _reenable_worker_loggers() -> None:
     which silently disables loggers created at import time (e.g. the worker's)
     once any migration test ran in the same process.
     """
-    for name in ("app.worker", "test.worker.events"):
+    for name in (
+        "app.worker",
+        "test.worker.events",
+        "app.scheduler.enqueue",
+        "app.scheduler.test",
+    ):
         logging.getLogger(name).disabled = False
