@@ -45,8 +45,9 @@ class _Registration:
         self.model = model
 
 
-# Module-level registry. Populated by register_job_type(...) at import time by
-# the modules that define job types (M1-11d demo types, future real types).
+# Module-level registry. Populated by explicit register_job_type(...) calls made
+# from ``app.jobs.definitions.register_job_definitions()`` at process startup
+# (API lifespan and worker CLI). Nothing registers as an import side effect.
 _REGISTRY: dict[str, _Registration] = {}
 
 

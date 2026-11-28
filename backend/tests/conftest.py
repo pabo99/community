@@ -9,6 +9,7 @@ relevant caches.
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Iterator
 
@@ -29,3 +30,15 @@ def client() -> Iterator[TestClient]:
     app = create_app()
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture(autouse=True)
+def _reenable_worker_loggers() -> None:
+    """Undo ``logging.config.fileConfig`` side effects from Alembic runs.
+
+    Alembic's env applies ``fileConfig`` with ``disable_existing_loggers``,
+    which silently disables loggers created at import time (e.g. the worker's)
+    once any migration test ran in the same process.
+    """
+    for name in ("app.worker", "test.worker.events"):
+        logging.getLogger(name).disabled = False

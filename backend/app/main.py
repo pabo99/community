@@ -8,6 +8,9 @@ the worker runtime behavior is introduced in M1-11.
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 
 from app.api.admin import router as admin_router
@@ -16,6 +19,14 @@ from app.api.auth import router as auth_router
 from app.api.health import router as health_router
 from app.api.users import router as users_router
 from app.config import Settings, get_settings
+from app.jobs.definitions import register_job_definitions
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    """Explicitly register shared job definitions (never at import time)."""
+    register_job_definitions()
+    yield
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -26,6 +37,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
 
     app = FastAPI(
+        lifespan=_lifespan,
         title=settings.api_title,
         version=settings.api_version,
         docs_url="/docs" if settings.docs_enabled else None,

@@ -7,9 +7,21 @@ contains only configuration that the backend needs at this milestone.
 
 from __future__ import annotations
 
+import os
+import socket
 from functools import lru_cache
+from typing import Final
 
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_MAX_WORKER_ID_LENGTH: Final = 128
+_LOG_LEVELS: Final = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
+
+
+def _default_worker_id() -> str:
+    """Generated worker id ``host:pid`` bounded to the ``jobs.locked_by`` width."""
+    return f"{socket.gethostname()}:{os.getpid()}"[:_MAX_WORKER_ID_LENGTH]
 
 
 class Settings(BaseSettings):
@@ -66,6 +78,42 @@ class Settings(BaseSettings):
     # superadmin role via `make bootstrap-admins`. Never usernames. Optional:
     # empty means the bootstrap command grants nothing.
     superadmin_github_ids: str = ""
+
+    # --- Worker (M1-11c) -----------------------------------------------------
+    # Settings are shared with the API, so an invalid WORKER_* value also fails
+    # API startup with a clear validation error.
+    worker_id: str = Field(default_factory=_default_worker_id)
+    worker_poll_interval_seconds: float = Field(default=2.0, gt=0)
+    worker_recovery_interval_seconds: float = Field(default=60.0, gt=0)
+    worker_db_backoff_base_seconds: float = Field(default=1.0, gt=0)
+    worker_db_backoff_cap_seconds: float = Field(default=30.0, gt=0)
+    worker_log_level: str = "INFO"
+
+    @field_validator("worker_id")
+    @classmethod
+    def _validate_worker_id(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("WORKER_ID must not be empty")
+        if len(stripped) > _MAX_WORKER_ID_LENGTH:
+            raise ValueError(f"WORKER_ID must be at most {_MAX_WORKER_ID_LENGTH} characters")
+        return stripped
+
+    @field_validator("worker_log_level")
+    @classmethod
+    def _validate_worker_log_level(cls, value: str) -> str:
+        level = value.strip().upper()
+        if level not in _LOG_LEVELS:
+            raise ValueError("WORKER_LOG_LEVEL must be one of " + ", ".join(sorted(_LOG_LEVELS)))
+        return level
+
+    @model_validator(mode="after")
+    def _validate_backoff_bounds(self) -> Settings:
+        if self.worker_db_backoff_cap_seconds < self.worker_db_backoff_base_seconds:
+            raise ValueError(
+                "WORKER_DB_BACKOFF_CAP_SECONDS must be >= WORKER_DB_BACKOFF_BASE_SECONDS"
+            )
+        return self
 
     @property
     def superadmin_github_id_list(self) -> list[str]:
