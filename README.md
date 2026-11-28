@@ -332,6 +332,15 @@ PostgreSQL service, configured via `TEST_DATABASE_URL`; they never use SQLite
 and refuse to run if `TEST_DATABASE_URL` resolves to the same database as
 `DATABASE_URL`.
 
+Integration pytest sessions are serialized on the shared test database: each
+session holds a PostgreSQL session-level advisory lock (on a dedicated
+connection to the test database) for its whole run, so a second concurrent
+session waits instead of corrupting shared state. Run one integration session
+at a time. The wait is bounded (default 300 s, override with
+`TEST_DATABASE_LOCK_TIMEOUT_SECONDS`); on timeout the session fails with a
+message naming the cause. Unit tests outside `tests/integration` do not take
+the lock.
+
 ### Configuration
 
 Deployment configuration is provided through environment variables.

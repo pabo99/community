@@ -22,8 +22,14 @@ from urllib.parse import urlsplit
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Connection, Engine, create_engine
 from sqlalchemy.orm import Session
+
+from tests.integration._db_lock import (
+    SharedTestDatabaseLockTimeout,
+    advisory_session_lock,
+    timeout_from_env,
+)
 
 
 def _database_identity(url: str) -> tuple[str, str, str, str]:
@@ -58,6 +64,28 @@ def test_database_url() -> str:
     return test_url
 
 
+@pytest.fixture(scope="session", autouse=True)
+def shared_test_database_lock(test_database_url: str) -> Iterator[Connection]:
+    """Serialize pytest sessions on the shared test database.
+
+    Autouse at session scope inside ``tests/integration`` so EVERY integration
+    test participates (including ``test_migrations.py``, which never uses
+    ``migrated_engine`` but drops/creates a throwaway database on the same
+    server). The lock is taken once, before any shared-database mutation, and
+    held until the session ends. Unit tests outside this directory never take
+    it. ``migrated_engine`` also depends on it explicitly.
+    """
+    try:
+        timeout = timeout_from_env()
+    except ValueError as exc:
+        pytest.fail(str(exc))
+    try:
+        with advisory_session_lock(test_database_url, timeout_seconds=timeout) as conn:
+            yield conn
+    except SharedTestDatabaseLockTimeout as exc:
+        pytest.fail(str(exc), pytrace=False)
+
+
 @pytest.fixture(scope="session")
 def alembic_config(test_database_url: str) -> Config:
     """Alembic config pointed at the test database."""
@@ -67,7 +95,9 @@ def alembic_config(test_database_url: str) -> Config:
 
 
 @pytest.fixture(scope="session")
-def migrated_engine(test_database_url: str, alembic_config: Config) -> Iterator[Engine]:
+def migrated_engine(
+    test_database_url: str, alembic_config: Config, shared_test_database_lock: Connection
+) -> Iterator[Engine]:
     """Engine against the test DB with the schema migrated to head.
 
     The schema is built by Alembic migrations (never ``create_all``).
