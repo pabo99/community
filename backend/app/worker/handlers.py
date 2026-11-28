@@ -1,8 +1,8 @@
 """Explicit handler registry for the worker (handler dispatch only).
 
 Registering a handler here does NOT register the payload type for enqueueing;
-that is the job of ``app.jobs.definitions``. The production registry is empty
-until M1-11d.
+that is the job of ``app.jobs.definitions``. The production registry holds the
+deterministic demo handler.
 """
 
 from __future__ import annotations
@@ -10,7 +10,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 
 from app.jobs.definitions import JOB_DEFINITIONS, JobDefinition, definition_job_types
+from app.jobs.demo import DEMO_JOB_TYPE
 from app.services.jobs.queue import ClaimedJob
+from app.worker.demo_handler import handle_demo
 
 JobHandler = Callable[[ClaimedJob], None]
 
@@ -38,8 +40,10 @@ class HandlerRegistry:
 
 
 def build_handler_registry() -> HandlerRegistry:
-    """Build the production registry (empty until M1-11d)."""
-    return HandlerRegistry()
+    """Build the production registry (demo handler only)."""
+    registry = HandlerRegistry()
+    registry.register(DEMO_JOB_TYPE, handle_demo)
+    return registry
 
 
 def validate_registry(

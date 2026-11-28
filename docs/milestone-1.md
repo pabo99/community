@@ -397,7 +397,14 @@ Implement the minimal asynchronous job foundation without GitHub/omegaUp synchro
 
 **Dependencies:** M1-03.
 
-**Status:** M1-11a/b/c done (queue, payload registry, worker process and Compose service). M1-11d (deterministic demonstration job and end-to-end validation) is pending.
+**Status:** M1-11a/b/c/d done (queue, payload registry, worker process and Compose service, deterministic demonstration job and end-to-end validation).
+
+**Acceptance evidence (M1-11d):**
+
+- `demo.deterministic` completes `PENDING → RUNNING → SUCCEEDED` (`backend/tests/integration/test_demo_job_lifecycle.py`, real PostgreSQL and the production handler registry).
+- Retry and terminal failure are covered: `flaky` retries within the backoff window then succeeds; `always_fail` retries twice and ends `failed` with `DEMO_PERSISTENT_FAILURE`, with persisted `started_at`/`finished_at` and cleared lock fields.
+- Unit tests: `backend/tests/test_demo_job.py`, `backend/tests/test_enqueue_demo_cli.py`.
+- Manual acceptance commands: README, "Worker" > "Demo job".
 
 ---
 

@@ -71,8 +71,9 @@ def test_preset_stop_exits_cleanly_without_database(
         code = cli.main(stop=stop, install_signals=False, session_factory=_no_session)  # type: ignore[arg-type]
     assert code == 0
     text = caplog.text
-    for event in ("worker_started", "no_handlers_registered", "worker_stopping", "worker_stopped"):
+    for event in ("worker_started", "worker_stopping", "worker_stopped"):
         assert f"event={event}" in text
+    assert "event=no_handlers_registered" not in text
     assert _PASSWORD not in text
 
 

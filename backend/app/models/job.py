@@ -2,10 +2,10 @@
 
 A ``Job`` row is a unit of asynchronous work processed by the worker outside the
 HTTP request path (technical-design.md §9). This module (M1-11a) defines only
-the persistence shape; claiming, execution, retry, and recovery logic arrive in
-later M1-11 commits.
+the persistence shape; claiming, execution, retry, and recovery logic live in
+the queue service and the worker (M1-11b/c).
 
-Lifecycle (states only; transitions are implemented later):
+Lifecycle (states only; transitions are implemented by the queue service):
 
     pending ──► running ──► succeeded
        ▲           │
@@ -27,7 +27,7 @@ Design notes relevant to the schema (so later commits need no migration churn):
   ``run_at <= now()``.
 - **At-least-once.** A crash between claim and completion leaves a stale
   ``running`` row that recovery requeues, so a handler may run more than once;
-  handlers must be idempotent (documented with each handler in M1-11d).
+  handlers must be idempotent (see the demo handler).
 - **Bounded, sanitized errors.** ``last_error`` stores a short, sanitized
   message only — never full tracebacks and never secrets. The column length is
   bounded and callers truncate to it.

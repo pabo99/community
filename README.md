@@ -200,7 +200,7 @@ The `worker` service runs `python -m app.cli.worker` from the backend image. It
 polls the PostgreSQL `jobs` table, claims one job at a time, runs the handler
 registered for its type, and records the result. Idle polling waits
 `WORKER_POLL_INTERVAL_SECONDS` between checks. The production handler registry
-is empty until M1-11d, so the worker logs `no_handlers_registered` at startup.
+contains the deterministic demo handler (see [Demo job](#demo-job)).
 
 Optional configuration (all have defaults; see `.env.example`):
 
@@ -248,6 +248,75 @@ Commands:
 ```bash
 make logs-worker                 # follow worker logs
 docker compose restart worker    # pick up backend code changes (no auto-reload)
+```
+
+#### Demo job
+
+`demo.deterministic` is a diagnostic job with no external side effects. It is
+always registered (no feature flag). Its outcome depends only on the persisted
+attempt number and the payload, never on randomness or in-memory counters, and
+it is idempotent. The scenario is part of the payload:
+
+| Scenario | Behavior |
+|---|---|
+| `success` | Succeeds on the first attempt. |
+| `flaky` | Fails with `DEMO_TRANSIENT_FAILURE` until attempt `succeed_on_attempt` (default 2), then succeeds. |
+| `always_fail` | Fails every attempt with `DEMO_PERSISTENT_FAILURE`; the normal retry policy still retries until `max_attempts` is exhausted. |
+
+Expected transitions (`max_attempts=3`, `flaky` with `succeed_on_attempt=2`):
+
+| Scenario | Attempt | Result | Status after | `last_error` | `run_at` |
+|---|---|---|---|---|---|
+| `success` | 1 | OK | `succeeded` | none | unchanged |
+| `flaky` | 1 | `DEMO_TRANSIENT_FAILURE` | `retrying` | `DEMO_TRANSIENT_FAILURE: attempt below threshold` | now + 10 s |
+| `flaky` | 2 | OK | `succeeded` | none | unchanged |
+| `always_fail` | 1 | `DEMO_PERSISTENT_FAILURE` | `retrying` | `DEMO_PERSISTENT_FAILURE: scenario always fails` | now + 10 s |
+| `always_fail` | 2 | `DEMO_PERSISTENT_FAILURE` | `retrying` | same | now + 20 s |
+| `always_fail` | 3 | `DEMO_PERSISTENT_FAILURE` | `failed` (terminal) | same | unchanged |
+
+An invalid payload fails with `DEMO_INVALID_PAYLOAD`. Retries use the existing
+backoff (10 s, 20 s, 40 s, ...), so `flaky` takes about 10 s to finish and
+`always_fail` with 3 attempts about 30 s.
+
+Enqueue with `make demo-job scenario=success|flaky|always_fail`. The target
+assumes the development database is already running and starts only a one-off
+CLI container. Extra CLI flags go in `args=`: `--succeed-on-attempt N` (1..10),
+`--max-attempts N` (1..10; default 1 for `success`, otherwise 3) and
+`--delay-seconds N` (finite, 0..3600). For example
+`make demo-job scenario=flaky args="--max-attempts 2"`.
+
+Manual acceptance. These are user-run steps and they change development data
+(demo jobs only). Start the worker only if it is stopped; restart it only if it
+is already running (it mounts `./backend/app`, so no image rebuild is needed):
+
+```bash
+docker compose up -d --no-deps worker      # worker stopped: start it
+docker compose restart worker              # worker already running: pick up the new code
+make logs-worker                           # other terminal: expect worker_started
+make demo-job scenario=success
+make demo-job scenario=flaky               # ~10 s
+make demo-job scenario=always_fail         # ~30 s until failed
+```
+
+Read-only inspection (`make db-shell`, then in `psql`):
+
+```sql
+SELECT id, status, attempts, max_attempts, run_at, started_at, finished_at, locked_at, last_error
+FROM jobs WHERE job_type = 'demo.deterministic' ORDER BY created_at DESC;
+```
+
+```bash
+docker compose logs --since 5m worker | grep -E "job_(claimed|succeeded|failed)"
+```
+
+Optional cleanup is never run automatically. If you want it, run it yourself
+using only the IDs printed by `make demo-job`, limited to finished demo jobs:
+
+```sql
+DELETE FROM jobs
+WHERE id IN ('<uuid>', '<uuid>')
+  AND job_type = 'demo.deterministic'
+  AND status IN ('succeeded', 'failed');
 ```
 
 ### Database

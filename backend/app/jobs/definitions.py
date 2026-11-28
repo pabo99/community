@@ -6,7 +6,8 @@ The API and the worker are separate processes. Both call
 registers at import time, and handlers live separately in ``app.worker`` (the
 worker is the only process that needs them).
 
-The production definition list is intentionally empty until M1-11d.
+The production list contains the deterministic demo job (``demo.deterministic``),
+always registered. Its types live in ``app.jobs.demo`` (one-directional import).
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from typing import Final
 
 from pydantic import BaseModel
 
+from app.jobs.demo import DEMO_JOB_TYPE, DemoPayload
 from app.services.jobs import payloads
 
 
@@ -28,7 +30,7 @@ class JobDefinition:
     payload_model: type[BaseModel] | None = None
 
 
-JOB_DEFINITIONS: Final[tuple[JobDefinition, ...]] = ()
+JOB_DEFINITIONS: Final[tuple[JobDefinition, ...]] = (JobDefinition(DEMO_JOB_TYPE, DemoPayload),)
 
 
 def register_job_definitions(definitions: Iterable[JobDefinition] = JOB_DEFINITIONS) -> None:

@@ -7,7 +7,7 @@ COMPOSE := docker compose
 
 .PHONY: up down logs logs-api logs-worker test test-backend test-frontend test-e2e \
         db-up test-db-create migrate migration lint format format-check db-shell \
-        bootstrap-admins seed
+        bootstrap-admins seed demo-job
 
 # --- Stack lifecycle ---
 # Start the development stack (database, API, frontend and job worker).
@@ -117,3 +117,14 @@ bootstrap-admins: db-up
 seed: db-up
 	$(COMPOSE) run --rm -v ./backend:/app -w /app api \
 	  uv run --frozen python -m app.cli.seed
+
+# --- Demo job ---
+# Enqueue a deterministic demo job (the running worker executes it):
+#   make demo-job scenario=success|flaky|always_fail [args="--max-attempts 2"]
+# Assumes the development database is already running (no db-up, nothing is
+# started or restarted besides this one-off CLI container). `args` is passed as
+# extra CLI flags; the CLI validates them.
+demo-job:
+	@test -n "$(scenario)" || (echo 'usage: make demo-job scenario=success|flaky|always_fail [args="--max-attempts 2"]' && exit 1)
+	$(COMPOSE) run --rm --no-deps -v ./backend:/app -w /app api \
+	  uv run --frozen python -m app.cli.enqueue_demo --scenario "$(scenario)" $(args)

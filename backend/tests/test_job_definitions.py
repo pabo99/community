@@ -42,9 +42,9 @@ def clean_registry() -> Iterator[None]:
     payloads._REGISTRY.update(before)
 
 
-def test_production_definitions_are_empty() -> None:
-    assert JOB_DEFINITIONS == ()
-    assert definition_job_types() == frozenset()
+def test_production_definitions_contain_only_the_demo_job() -> None:
+    assert definition_job_types() == frozenset({"demo.deterministic"})
+    assert len(JOB_DEFINITIONS) == 1
 
 
 def test_register_is_idempotent_and_conflict_raises(clean_registry: None) -> None:
@@ -58,8 +58,8 @@ def test_register_is_idempotent_and_conflict_raises(clean_registry: None) -> Non
 
 def test_imports_register_nothing() -> None:
     code = (
-        "import app.jobs.definitions, app.worker.handlers, app.worker.runner, "
-        "app.worker.events, app.worker.signals\n"
+        "import app.jobs.definitions, app.jobs.demo, app.worker.handlers, app.worker.runner, "
+        "app.worker.events, app.worker.signals, app.worker.demo_handler, app.cli.enqueue_demo\n"
         "from app.services.jobs import payloads\n"
         "assert payloads.registered_types() == frozenset(), payloads.registered_types()\n"
     )
@@ -83,8 +83,8 @@ def test_handler_registry_basics() -> None:
         registry.register("t", handler)
 
 
-def test_build_handler_registry_is_empty() -> None:
-    assert build_handler_registry().job_types() == frozenset()
+def test_build_handler_registry_has_only_the_demo_handler() -> None:
+    assert build_handler_registry().job_types() == frozenset({"demo.deterministic"})
 
 
 def test_validate_registry() -> None:
@@ -100,4 +100,4 @@ def test_lifespan_registers_definitions(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr("app.main.register_job_definitions", lambda: calls.append(1))
     with TestClient(create_app()):
         assert calls == [1]
-    assert definitions.JOB_DEFINITIONS == ()
+    assert definitions.definition_job_types() == frozenset({"demo.deterministic"})
