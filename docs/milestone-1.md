@@ -397,6 +397,8 @@ Implement the minimal asynchronous job foundation without GitHub/omegaUp synchro
 
 **Dependencies:** M1-03.
 
+**Status:** M1-11a/b/c done (queue, payload registry, worker process and Compose service). M1-11d (deterministic demonstration job and end-to-end validation) is pending.
+
 ---
 
 ### M1-12 — Add scheduler foundation

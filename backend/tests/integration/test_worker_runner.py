@@ -450,3 +450,17 @@ def test_startup_validation_rejects_handler_without_definition() -> None:
     registry.register("test.worker.orphan", _noop)
     with pytest.raises(HandlerRegistrationError, match="test.worker.orphan"):
         validate_registry(registry)
+
+
+def test_cli_main_with_preset_stop_leaves_jobs_untouched(
+    session_factory: sessionmaker[ScriptedSession], job_type: str, worker_engine: Engine
+) -> None:
+    from app.cli import worker as cli
+
+    _enqueue(worker_engine, job_type)
+    stop = threading.Event()
+    stop.set()
+    assert cli.main(stop=stop, install_signals=False, session_factory=session_factory) == 0
+    with worker_engine.connect() as conn:
+        statuses = conn.execute(text("SELECT status FROM jobs")).scalars().all()
+    assert statuses == [STATUS_PENDING]

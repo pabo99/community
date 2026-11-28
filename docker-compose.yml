@@ -1,7 +1,6 @@
 # Local development stack for the Community platform.
-# M1-01 defines the intended four-service topology. The frontend/api/worker
-# Dockerfiles are created by later milestone issues (M1-02 backend, M1-04
-# frontend); this file only needs `docker compose config` to validate.
+# Four-service topology: db, api, worker, frontend. The api and worker share
+# the backend image with different commands.
 
 services:
   db:
@@ -41,12 +40,20 @@ services:
 
   worker:
     # api and worker share the backend image/codebase with different commands.
-    # Worker runtime behavior is introduced in M1-11. Until then the service is
-    # defined for the topology but is not started by default (see `make up`).
     build:
       context: ./backend
     env_file:
       - .env
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+    command: ["python", "-m", "app.cli.worker"]
+    # Source is bind-mounted like the api, but the worker has NO auto-reload:
+    # run `docker compose restart worker` after backend code changes.
+    volumes:
+      - ./backend/app:/app/app
+    restart: unless-stopped
+    # Time to finish the claimed job and persist its result after SIGTERM.
+    stop_grace_period: 30s
     depends_on:
       db:
         condition: service_healthy

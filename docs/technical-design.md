@@ -204,6 +204,14 @@ Scheduling configuration belongs to persisted product/integration configuration 
 
 Workers must recover safely from abandoned `RUNNING` jobs after crashes/restarts, subject to job idempotency rules.
 
+### Worker (implemented in M1-11c)
+
+- The worker is a separate process (`python -m app.cli.worker`, Compose `worker` service) using the backend image. The API and worker both call `register_job_definitions()` at startup, so payload types are registered explicitly in each process. Handlers are registered only in the worker (`app.worker`); the production registry is empty until M1-11d.
+- Every queue operation uses its own short session. No session or pooled connection is held while a handler runs.
+- Recovery of stale `running` jobs runs between jobs, not concurrently with a handler. The 300-second visibility timeout and at-least-once semantics are unchanged; there is no heartbeat.
+- Ordinary handler exceptions are recorded through the retry policy. SQLAlchemy errors raised in a handler are infrastructure failures: nothing is recorded, the lease expires, and the loop backs off with bounded delays. Result persistence is retried up to three times without re-running the handler.
+- The first SIGTERM/SIGINT finishes the claimed job and exits; a second terminates immediately. See the README "Worker" section for operations.
+
 ## 10. Configuration and secrets
 
 This area remains partially open and should be finalized before production deployment.

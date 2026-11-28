@@ -1,6 +1,6 @@
 # Backend image for the Community platform.
 # The api and worker services share this image with different commands
-# (technical-design.md §12). Worker runtime behavior is introduced in M1-11.
+# (technical-design.md §12).
 
 FROM python:3.13-slim
 

@@ -36,8 +36,7 @@ community/
 ## Local development
 
 The official local environment is Docker Compose. The four-service topology
-(`frontend`, `api`, `worker`, `db`) is defined now; individual services become
-runnable as later Milestone 1 issues add their Dockerfiles and application code.
+(`frontend`, `api`, `worker`, `db`) is started by `make up`.
 
 Prerequisites: Docker with the Docker Compose plugin, and GNU Make.
 
@@ -194,6 +193,62 @@ only ever targets the exact obsolete slugs, refuses to touch standard programs,
 refuses to delete anything that has dependent business data, defaults to a dry
 run, and requires `--confirm` to act. It must never run automatically — not at
 startup, not in migrations, and not during deployment.
+
+### Worker
+
+The `worker` service runs `python -m app.cli.worker` from the backend image. It
+polls the PostgreSQL `jobs` table, claims one job at a time, runs the handler
+registered for its type, and records the result. Idle polling waits
+`WORKER_POLL_INTERVAL_SECONDS` between checks. The production handler registry
+is empty until M1-11d, so the worker logs `no_handlers_registered` at startup.
+
+Optional configuration (all have defaults; see `.env.example`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `WORKER_ID` | `host:pid` | Identifier stored in `jobs.locked_by` and logs |
+| `WORKER_POLL_INTERVAL_SECONDS` | `2.0` | Wait between polls when the queue is empty |
+| `WORKER_RECOVERY_INTERVAL_SECONDS` | `60.0` | How often stale `running` jobs are recovered |
+| `WORKER_DB_BACKOFF_BASE_SECONDS` | `1.0` | First delay after a database failure (doubles each time) |
+| `WORKER_DB_BACKOFF_CAP_SECONDS` | `30.0` | Maximum database-failure delay |
+| `WORKER_LOG_LEVEL` | `INFO` | Level of `app` loggers; logs go to stdout as `key=value` |
+
+Invalid values stop the worker with exit code 2.
+
+Operational semantics:
+
+- **At-least-once.** A job can run more than once (worker crash, lease expiry,
+  lost acknowledgement). Handlers must be idempotent.
+- **Visibility timeout and recovery.** A `running` job whose lease is older
+  than 300 seconds is requeued by recovery. Recovery runs between jobs in the
+  same thread, never while a handler is executing, and there is no heartbeat.
+  A handler running longer than 300 seconds may be re-run by another worker;
+  the first worker's late result is then rejected (`job_ownership_lost`).
+- **Failures.** A `JobExecutionError` or other handler exception is recorded
+  through the retry policy with a controlled error code. A SQLAlchemy error
+  raised inside a handler is treated as a database failure: nothing is
+  recorded, the job stays `running` until lease expiry, and the worker backs
+  off.
+- **Unknown handlers.** A claimed job with no handler is failed as
+  `UNKNOWN_JOB_TYPE` and follows the normal retry policy. During a rolling
+  deployment, a worker running older code may consume retry attempts of jobs
+  that a newer worker could run.
+- **Result persistence.** The result write is attempted up to three times
+  with bounded backoff; the handler is never re-run for this. If a commit
+  raised an error and a later attempt finds the job no longer owned, the
+  first commit may have succeeded or ownership was lost. This is logged as
+  `ambiguous_or_lost`; either way idempotent handlers make it safe.
+- **Shutdown.** On the first SIGTERM/SIGINT the worker stops claiming, finishes
+  the job it already claimed, persists the result, and exits with code 0.
+  A second signal terminates the process immediately; the job stays `running`
+  until recovery. Compose allows 30 seconds (`stop_grace_period`).
+
+Commands:
+
+```bash
+make logs-worker                 # follow worker logs
+docker compose restart worker    # pick up backend code changes (no auto-reload)
+```
 
 ### Database
 

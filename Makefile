@@ -10,10 +10,9 @@ COMPOSE := docker compose
         bootstrap-admins seed
 
 # --- Stack lifecycle ---
-# Start the services available at this milestone. The worker runtime behavior
-# is introduced in M1-11; until then the worker service is not started.
+# Start the development stack (database, API, frontend and job worker).
 up:
-	$(COMPOSE) up -d db api frontend
+	$(COMPOSE) up -d db api frontend worker
 
 down:
 	$(COMPOSE) down

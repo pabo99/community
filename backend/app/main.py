@@ -2,8 +2,7 @@
 
 Exposes an application factory (:func:`create_app`) and a module-level ``app``
 instance for the ASGI server (``uvicorn app.main:app``). The API and worker
-share this codebase/image with different commands (technical-design.md §12);
-the worker runtime behavior is introduced in M1-11.
+share this codebase/image with different commands (technical-design.md §12).
 """
 
 from __future__ import annotations
