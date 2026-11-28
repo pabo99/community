@@ -164,6 +164,79 @@ def test_late_callback_is_missed(
     assert "lateness_s=" in msg
 
 
+_KEY_S = f"{_ID}:20261004T120000Z"
+_KEY_NEXT = f"{_ID}:20261004T120100Z"
+_KEY_PREV = f"{_ID}:20261004T115900Z"
+
+
+def test_residual_limitation_stalled_callback_is_attributed_to_next_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DOCUMENTED residual limitation: a callback intended for slot S that stalls
+    after APScheduler's misfire check until R + I + 1 s is keyed with slot S+1,
+    and the genuine S+1 callback is then deduplicated (S+1 legit enqueue lost)."""
+    created = EnqueueOnceResult(uuid.uuid4(), True)
+    duplicate = EnqueueOnceResult(created.job_id, False)
+    script = Script(created, duplicate)
+    stalled, _ = _run(script, monkeypatch, now=_START + timedelta(seconds=61))
+    genuine, _ = _run(script, monkeypatch, now=_START + timedelta(seconds=60.2))
+    assert stalled is FireOutcome.ENQUEUED
+    assert genuine is FireOutcome.DUPLICATE
+    assert [c["dedup_key"] for c in script.calls] == [_KEY_NEXT, _KEY_NEXT]
+    assert _KEY_S not in {c["dedup_key"] for c in script.calls}
+
+
+@pytest.mark.parametrize("offset", [91.0, 119.9])
+def test_stall_beyond_next_slot_grace_is_missed(
+    monkeypatch: pytest.MonkeyPatch, offset: float
+) -> None:
+    script = Script()
+    outcome, _ = _run(script, monkeypatch, now=_START + timedelta(seconds=offset))
+    assert outcome is FireOutcome.MISSED
+    assert script.calls == []
+
+
+def test_backwards_clock_keys_previous_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DOCUMENTED: a wall clock stepped back before the intended run time keys S-1."""
+    script = Script()
+    outcome, _ = _run(script, monkeypatch, now=_START - timedelta(seconds=1))
+    assert outcome is FireOutcome.MISSED  # 59 s after S-1 start exceeds grace 30
+    assert script.calls == []
+    short = _definition(misfire_grace_seconds=30)
+    script = Script()
+    outcome, _ = _run(script, monkeypatch, now=_START - timedelta(seconds=31), definition=short)
+    assert outcome is FireOutcome.ENQUEUED  # 29 s after S-1 start
+    assert [c["dedup_key"] for c in script.calls] == [_KEY_PREV]
+
+
+def test_retries_after_boundary_never_reread_clock_for_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads: list[datetime] = []
+    times = iter([_START + timedelta(seconds=29), _START + timedelta(seconds=75)])
+
+    def now_fn() -> datetime:
+        value = next(times)  # a second read would return the next-slot time
+        reads.append(value)
+        return value
+
+    script = Script(_db_error(), _db_error(), EnqueueOnceResult(uuid.uuid4(), True))
+    monkeypatch.setattr(enqueue_module, "JobQueue", script)
+    outcome = fire(
+        _definition(),
+        session_factory=FakeSession,  # type: ignore[arg-type]
+        stop=threading.Event(),
+        now_fn=now_fn,
+        wait=lambda delay: False,
+        base_delay_s=1.0,
+        cap_delay_s=10.0,
+        max_attempts=5,
+    )
+    assert outcome is FireOutcome.ENQUEUED
+    assert len(reads) == 1
+    assert [c["dedup_key"] for c in script.calls] == [_KEY_S] * 3
+
+
 def test_retry_crossing_interval_boundary_keeps_original_slot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -5,6 +5,13 @@ A *slot* is the epoch-aligned UTC grid point
 the same interval maps to the same slot, and the dedup key
 ``<schedule_id>:<YYYYmmddTHHMMSSZ>`` identifies the logical occurrence in the
 database. This module imports neither APScheduler nor the database layer.
+
+Slots are derived from a WALL-CLOCK reading (``datetime.now(UTC)``), not a
+monotonic clock, and from that reading alone. The functions here cannot know
+which slot a callback was *intended* for. If the wall clock jumps backwards
+(NTP step, VM restore) a callback intended for slot S may read a time inside
+slot S-1 and be keyed S-1. A callback suspended long enough may likewise read a
+time inside slot S+1. See "Residual limitation" in ``app.scheduler.enqueue``.
 """
 
 from __future__ import annotations

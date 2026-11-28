@@ -15,6 +15,14 @@ the Unix epoch in UTC, so fire times lie on the same epoch-aligned grid used by
 ``max_instances`` must be 1: overlapping callbacks of one schedule would only
 compete for the same dedup key, and a longer callback than its interval is
 already handled by the retry bound and the lateness guard.
+
+Misfire grace bound: ``1 <= misfire_grace_seconds <= interval_seconds // 2``.
+The tighter bound (previously ``< interval``) raises the minimum stall that can
+shift a callback into the next slot to at least ``interval / 2`` (5 s for the
+10 s minimum interval, 30 s for 60 s). It does NOT remove that window: see
+"Residual limitation" in ``app.scheduler.enqueue``. APScheduler 3.x only
+guarantees the misfire check against the intended run time when the executor
+starts the job; the callable receives no scheduled time.
 """
 
 from __future__ import annotations
@@ -83,10 +91,10 @@ class ScheduleDefinition:
         if (
             isinstance(self.misfire_grace_seconds, bool)
             or not isinstance(self.misfire_grace_seconds, int)
-            or not 1 <= self.misfire_grace_seconds < self.interval_seconds
+            or not 1 <= self.misfire_grace_seconds <= self.interval_seconds // 2
         ):
             raise ScheduleConfigError(
-                f"schedule '{sid}': misfire_grace_seconds must be >= 1 and < interval_seconds"
+                f"schedule '{sid}': misfire_grace_seconds must be >= 1 and <= interval_seconds // 2"
             )
         if (
             isinstance(self.max_attempts, bool)

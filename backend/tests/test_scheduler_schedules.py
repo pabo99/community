@@ -11,6 +11,8 @@ from app.jobs.definitions import register_job_definitions
 from app.jobs.demo import DEMO_JOB_TYPE
 from app.scheduler.schedules import (
     DEMO_SCHEDULE_ID,
+    MAX_INTERVAL_SECONDS,
+    MIN_INTERVAL_SECONDS,
     ScheduleConfigError,
     ScheduleDefinition,
     build_schedules,
@@ -71,14 +73,46 @@ def test_interval_bounds(interval: int) -> None:
     assert _def(interval_seconds=interval, misfire_grace_seconds=5).interval_seconds == interval
 
 
-@pytest.mark.parametrize("grace", [0, -1, 60, 61])
+@pytest.mark.parametrize("grace", [0, -1, 31, 59, 60, 61])
 def test_grace_invariant(grace: int) -> None:
     with pytest.raises(ScheduleConfigError):
         _def(misfire_grace_seconds=grace)
 
 
-def test_grace_just_below_interval() -> None:
-    assert _def(misfire_grace_seconds=59).misfire_grace_seconds == 59
+@pytest.mark.parametrize(
+    ("interval", "max_grace"), [(10, 5), (11, 5), (37, 18), (60, 30), (86400, 43200)]
+)
+def test_grace_bound_is_half_interval_floor(interval: int, max_grace: int) -> None:
+    ok = _def(interval_seconds=interval, misfire_grace_seconds=max_grace)
+    assert ok.misfire_grace_seconds == max_grace
+    assert _def(interval_seconds=interval, misfire_grace_seconds=1).misfire_grace_seconds == 1
+    with pytest.raises(ScheduleConfigError, match="interval_seconds // 2"):
+        _def(interval_seconds=interval, misfire_grace_seconds=max_grace + 1)
+    with pytest.raises(ScheduleConfigError):
+        _def(interval_seconds=interval, misfire_grace_seconds=0)
+
+
+@pytest.mark.parametrize("interval", [10, 11, 59, 60, 61, 86399, 86400])
+def test_demo_definition_valid_for_intervals(interval: int) -> None:
+    register_job_definitions()
+    (d,) = build_schedules(
+        _settings(scheduler_demo_enabled=True, scheduler_demo_interval_seconds=interval)
+    )
+    assert d.misfire_grace_seconds == max(1, interval // 2)
+
+
+def test_demo_definition_valid_for_every_allowed_interval() -> None:
+    register_job_definitions()
+    for interval in range(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS + 1):
+        grace = max(1, interval // 2)
+        ScheduleDefinition(
+            id=DEMO_SCHEDULE_ID,
+            job_type=DEMO_JOB_TYPE,
+            payload={"scenario": "success"},
+            interval_seconds=interval,
+            max_attempts=1,
+            misfire_grace_seconds=grace,
+        )
 
 
 @pytest.mark.parametrize("attempts", [0, -1])

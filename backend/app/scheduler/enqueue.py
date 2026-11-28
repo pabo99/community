@@ -10,17 +10,47 @@ Slot identity
     computed once from that reading and reused unchanged on every retry, even
     when retries run after the next interval boundary.
 
-Associating a delayed callback with its slot (APScheduler 3.x limitations)
-    APScheduler 3.x does not pass the scheduled run time to a plain callable,
-    so the slot is inferred from the clock at entry. This is sound because
-    (1) APScheduler checks ``misfire_grace_time`` when the executor starts the
-    job and drops runs that are later than the grace (the callable is not
-    invoked), and (2) schedules require ``grace < interval``, so an accepted
-    callback started within grace of its intended grid point still floors to
-    its own slot. As a defensive guard, if ``now - slot_start`` exceeds the
-    grace the callback is treated as late/ambiguous: nothing is enqueued and
-    ``MISSED`` is returned. Consequences:
+Associating a delayed callback with its slot (APScheduler 3.x)
+    GUARANTEED by APScheduler 3.11.x:
+    * The executor compares the intended run time with the current time against
+      ``misfire_grace_time`` just before invoking the job function and skips
+      runs that are later than the grace.
+    * A plain callable receives NO scheduled run time.
+    * ``coalesce=True`` collapses several missed runs into one callback and
+      ``max_instances=1`` prevents concurrent callbacks of one schedule (the
+      excess run is skipped).
 
+    ASSUMED (not guaranteed by APScheduler):
+    * Nothing bounds the delay between that misfire check and the first
+      instruction of :func:`fire` (``now_fn()``). Process/VM pauses, a blocked
+      logging pipe, GC or thread-scheduling stalls can all lengthen it.
+    * ``now_fn`` is wall-clock time, not monotonic. A backwards jump can key
+      slot S-1 for a callback intended for slot S.
+    So the slot is inferred from ``now`` at entry, with schedules requiring
+    ``1 <= grace <= interval // 2``. As a defensive guard, if
+    ``now - slot_start`` exceeds the grace, nothing is enqueued and ``MISSED``
+    is returned.
+
+    Residual limitation (acknowledged, not fixed)
+        A callback intended for slot S that is suspended after APScheduler's
+        misfire check for at least ``interval - grace`` (any stall that moves
+        ``now`` past the start of S+1 and still within S+1's grace window) is
+        attributed to slot S+1 and enqueues under the S+1 key. The genuine S+1
+        callback then gets DUPLICATE through deduplication, so S+1's
+        legitimate enqueue is suppressed and slot S has no job. Consequences:
+        at most one job per key is kept and no duplicate jobs are created, but
+        the slot label shifts and one occurrence is effectively lost (the same
+        as a missed slot). No log line distinguishes this from a normal
+        enqueue (only ``slot`` and ``lateness_s``), and the lateness guard
+        cannot tell them apart with only ``now``. Tightening grace to
+        ``<= interval / 2`` raises the minimum stall needed to ``>= interval / 2``
+        (>= 5 s for the 10 s minimum interval, 30 s for 60 s) but does not
+        remove the window.
+    Rejected alternatives: an ``EVENT_JOB_SUBMITTED`` listener is dispatched
+    after the job is submitted to the executor, so it races with the callback;
+    per-slot ``DateTrigger`` jobs would carry the slot in the job but are a
+    disproportionate redesign of the scheduler.
+    Other consequences:
     * Clock skew between the scheduler's clock and the callback's clock is
       only tolerated up to the grace; beyond that the run is MISSED.
     * Coalesced or delayed runs collapse into one callback, attributed to the
@@ -28,7 +58,9 @@ Associating a delayed callback with its slot (APScheduler 3.x limitations)
     * Missed slots are never recovered (no catch-up).
     * Behavior is per process. Duplicates across instances are prevented by
       the DB dedup key, not by APScheduler.
-    * Deduplication holds only while the row carrying the key is retained.
+    * Deduplication is guaranteed only while the row carrying the key is
+      retained.
+    * The future runner (M1-12c) should log ``lateness_s`` for every callback.
 
 Retries
     Only infrastructure errors (``SQLAlchemyError``) are retried: at most

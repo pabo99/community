@@ -264,3 +264,21 @@ def test_enqueued_job_is_executed_by_worker(
     (row,) = _rows(sched_engine, schedule_id)
     assert row.status == STATUS_SUCCEEDED
     assert row.attempts == 1
+
+
+def test_residual_limitation_stalled_callback_shifts_slot_and_suppresses_next(
+    sched_engine: Engine, factory: sessionmaker[ScriptedSession], schedule_id: str
+) -> None:
+    """DOCUMENTED residual limitation, pinned against real PostgreSQL: a callback
+    intended for slot S that reads now = R + I + 1 s is keyed S+1; the genuine S+1
+    callback is a duplicate. One row exists, with the S+1 key, and none with S."""
+    d = _definition(schedule_id)
+    stalled = _fire(d, factory, _START + timedelta(seconds=61))
+    genuine = _fire(d, factory, _START + timedelta(seconds=60, milliseconds=200))
+    assert stalled is FireOutcome.ENQUEUED
+    assert genuine is FireOutcome.DUPLICATE
+    (row,) = _rows(sched_engine, schedule_id)
+    assert row.dedup_key == f"{schedule_id}:20261004T120100Z"
+    assert f"{schedule_id}:20261004T120000Z" not in {
+        r.dedup_key for r in _rows(sched_engine, schedule_id)
+    }
