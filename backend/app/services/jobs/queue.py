@@ -7,6 +7,7 @@ tests without wall-clock sleeps.
 Transaction model:
 
 - **enqueue** — validate the payload, stage the row, commit. One transaction.
+- **enqueue_once** — idempotent enqueue keyed by ``dedup_key``; see the method.
 - **claim** — a short transaction: ``SELECT ... FOR UPDATE SKIP LOCKED`` the
   next eligible row, stamp it ``running`` with a FRESH ``claim_token`` and
   ``attempts += 1``, then COMMIT. The row lock is released at commit, BEFORE any
@@ -43,8 +44,8 @@ from app.models.job import (
 )
 from app.repositories.job import JobRepository
 from app.services.jobs.backoff import backoff
-from app.services.jobs.errors import LEASE_EXPIRED_CODE, format_last_error
-from app.services.jobs.payloads import validate_payload
+from app.services.jobs.errors import LEASE_EXPIRED_CODE, JobError, format_last_error
+from app.services.jobs.payloads import validate_dedup_key, validate_payload
 
 # A lease older than this is considered expired by stale-job recovery. This is
 # a timeout-based heuristic: it cannot distinguish a crashed worker from a slow
@@ -72,6 +73,25 @@ class ClaimedJob:
     attempts: int
     max_attempts: int
     claim_token: uuid.UUID
+
+
+@dataclass(frozen=True)
+class EnqueueOnceResult:
+    """Outcome of :meth:`JobQueue.enqueue_once`.
+
+    ``created=True``: this call inserted a NEW job and committed it.
+    ``created=False``: a job with that dedup key already existed (in any
+    status) and ``job_id`` is the EXISTING job's id; nothing was inserted or
+    modified.
+    """
+
+    job_id: uuid.UUID
+    created: bool
+
+
+# Bounded retries for the (theoretical) case where the conflicting row is
+# deleted between the conflict and the follow-up read.
+_ENQUEUE_ONCE_ATTEMPTS: Final = 3
 
 
 class JobQueue:
@@ -109,6 +129,61 @@ class JobQueue:
         self._session.commit()
         self._session.refresh(job)
         return job
+
+    def enqueue_once(
+        self,
+        job_type: str,
+        payload: Mapping[str, object] | None = None,
+        *,
+        dedup_key: str,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        run_at: datetime | None = None,
+    ) -> EnqueueOnceResult:
+        """Enqueue a job at most once per ``dedup_key``. Commits.
+
+        The key is the identity of the logical occurrence. If a job with the
+        key already exists (any status, including succeeded/failed), nothing is
+        inserted or modified and the existing id is returned with
+        ``created=False``. ``job_type``, ``payload``, ``max_attempts`` and
+        ``run_at`` of a duplicate call are NOT compared nor applied:
+        conflicting payloads for the same key are ignored; the first writer
+        wins.
+
+        Deduplication is guaranteed ONLY while the row carrying the key is
+        retained. If old jobs are ever purged, the same key could be enqueued
+        again.
+
+        Validation order (all before touching the database): ``max_attempts``
+        (``ValueError``), the key (``JobDedupKeyError``), then the payload
+        (``JobTypeError``/``JobPayloadError``). Infrastructure exceptions
+        propagate unwrapped.
+        """
+        if max_attempts < 1:
+            raise ValueError("max_attempts must be >= 1")
+        key = validate_dedup_key(dedup_key)
+        normalized = validate_payload(job_type, payload or {})
+        scheduled = run_at or _utcnow()
+
+        for _ in range(_ENQUEUE_ONCE_ATTEMPTS):
+            new_id = self._repo.insert_once(
+                job_type=job_type,
+                payload=normalized,
+                dedup_key=key,
+                max_attempts=max_attempts,
+                run_at=scheduled,
+            )
+            if new_id is not None:
+                self._session.commit()
+                return EnqueueOnceResult(job_id=new_id, created=True)
+            # Conflict: the key exists (committed; we waited if its writer was
+            # still in flight). Resolve the existing id with a read.
+            existing = self._repo.get_id_by_dedup_key(key)
+            self._session.commit()
+            if existing is not None:
+                return EnqueueOnceResult(job_id=existing, created=False)
+            # The conflicting row vanished before the read (e.g. purged);
+            # retry the insert a bounded number of times.
+        raise JobError("could not enqueue or resolve the job for the deduplication key")
 
     # --- Claim ---------------------------------------------------------------
 

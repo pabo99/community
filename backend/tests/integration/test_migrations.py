@@ -35,6 +35,9 @@ _SEED_EXEC_REVISION = "3d8b2f6c1a52"
 # Jobs table (M1-11a).
 _JOBS_REVISION = "4e8a1d6b9f32"
 
+# Idempotent enqueue (M1-12a).
+_DEDUP_REVISION = "5f9b2e7c3a41"
+
 # Tables introduced by the identity revision.
 _IDENTITY_TABLES = {"persons", "external_identities"}
 # Tables introduced by the sessions revision.
@@ -106,7 +109,7 @@ def test_upgrade_head_from_empty_database(empty_database_url: str) -> None:
             expected_head = script.get_current_head()
             applied = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
         assert applied == expected_head
-        assert expected_head == _JOBS_REVISION
+        assert expected_head == _DEDUP_REVISION
 
         # Head state: programs has icon/is_standard and no kind; editions has no
         # status column; seed_executions tracking table exists.
@@ -144,7 +147,8 @@ def test_jobs_revision_upgrade_downgrade_roundtrip(empty_database_url: str) -> N
             "finished_at",
         }.issubset(job_cols)
 
-        # Downgrade one step: jobs dropped, seed_executions remains.
+        # Downgrade past the dedup revision, then the jobs revision: jobs
+        # dropped, seed_executions remains.
         command.downgrade(config, _SEED_EXEC_REVISION)
         with engine.connect() as conn:
             tables = set(inspect(conn).get_table_names())
@@ -152,6 +156,82 @@ def test_jobs_revision_upgrade_downgrade_roundtrip(empty_database_url: str) -> N
         assert not (_JOB_TABLES & tables)
         assert "seed_executions" in tables
         assert applied == _SEED_EXEC_REVISION
+    finally:
+        engine.dispose()
+
+
+def _jobs_constraints(conn) -> set[str]:  # type: ignore[no-untyped-def]
+    rows = conn.execute(
+        text(
+            "SELECT conname FROM pg_constraint WHERE conrelid = 'jobs'::regclass "
+            "AND conname IN ('uq_jobs_dedup_key', 'ck_jobs_dedup_key_valid')"
+        )
+    )
+    return {r[0] for r in rows}
+
+
+def test_dedup_revision_upgrade_downgrade_roundtrip(empty_database_url: str) -> None:
+    config = _alembic_config(empty_database_url)
+    engine = create_engine(empty_database_url, future=True, poolclass=NullPool)
+    try:
+        command.upgrade(config, _DEDUP_REVISION)
+        with engine.connect() as conn:
+            cols = {c["name"] for c in inspect(conn).get_columns("jobs")}
+            constraints = _jobs_constraints(conn)
+            nullable = {c["name"]: c["nullable"] for c in inspect(conn).get_columns("jobs")}
+        assert "dedup_key" in cols and nullable["dedup_key"] is True
+        assert constraints == {"uq_jobs_dedup_key", "ck_jobs_dedup_key_valid"}
+
+        command.downgrade(config, _JOBS_REVISION)
+        with engine.connect() as conn:
+            cols = {c["name"] for c in inspect(conn).get_columns("jobs")}
+            constraints = _jobs_constraints(conn)
+            applied = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+        assert "dedup_key" not in cols
+        assert constraints == set()
+        assert applied == _JOBS_REVISION
+    finally:
+        engine.dispose()
+
+
+def test_dedup_revision_preserves_existing_jobs(empty_database_url: str) -> None:
+    config = _alembic_config(empty_database_url)
+    engine = create_engine(empty_database_url, future=True, poolclass=NullPool)
+    insert = text(
+        "INSERT INTO jobs (id, job_type, status) VALUES (gen_random_uuid(), :t, 'pending')"
+    )
+    try:
+        command.upgrade(config, _JOBS_REVISION)
+        with engine.begin() as conn:
+            conn.execute(insert, {"t": "legacy.one"})
+            conn.execute(insert, {"t": "legacy.two"})
+        command.upgrade(config, _DEDUP_REVISION)
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT job_type, dedup_key FROM jobs ORDER BY job_type")
+            ).all()
+        assert [tuple(r) for r in rows] == [("legacy.one", None), ("legacy.two", None)]
+        command.downgrade(config, _JOBS_REVISION)
+        with engine.connect() as conn:
+            types = [r[0] for r in conn.execute(text("SELECT job_type FROM jobs ORDER BY 1"))]
+        assert types == ["legacy.one", "legacy.two"]
+    finally:
+        engine.dispose()
+
+
+def test_migrated_schema_has_no_drift_from_models(empty_database_url: str) -> None:
+    import app.models  # noqa: F401  (register all models on the metadata)
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+    from app.db.base import Base
+
+    config = _alembic_config(empty_database_url)
+    engine = create_engine(empty_database_url, future=True, poolclass=NullPool)
+    try:
+        command.upgrade(config, "head")
+        with engine.connect() as conn:
+            diffs = compare_metadata(MigrationContext.configure(conn), Base.metadata)
+        assert diffs == []
     finally:
         engine.dispose()
 

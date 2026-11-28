@@ -422,6 +422,8 @@ Introduce APScheduler only as a producer of jobs, not as the executor of long-ru
 
 **Dependencies:** M1-11.
 
+**Status / split:** delivered in four commits. M1-12a (done): `jobs.dedup_key` and `JobQueue.enqueue_once` (database-backed idempotent enqueue). M1-12b: APScheduler dependency, code-defined schedule registry and enqueue-on-fire logic. M1-12c: scheduler runner and CLI. M1-12d: Compose integration, documentation and final acceptance.
+
 ---
 
 ### M1-13 — Add seed/demo data and test authentication support

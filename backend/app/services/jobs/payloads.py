@@ -23,16 +23,38 @@ Validation steps for an enqueued payload:
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Final
 
 from pydantic import BaseModel
 from pydantic import ValidationError as PydanticValidationError
 
-from app.services.jobs.errors import JobPayloadError, JobTypeError
+from app.models.job import DEDUP_KEY_MAX_LENGTH
+from app.services.jobs.errors import JobDedupKeyError, JobPayloadError, JobTypeError
 
 # Maximum encoded payload size, measured in UTF-8 bytes (16 KiB).
 MAX_PAYLOAD_BYTES: Final = 16 * 1024
+
+
+# Dedup keys: explicit ASCII allow-list, 1..128 characters (matches the DB CHECK).
+_DEDUP_KEY_RE: Final = re.compile(r"[A-Za-z0-9._:\-]+")
+
+
+def validate_dedup_key(key: object) -> str:
+    """Return ``key`` if it is a valid dedup key, else raise ``JobDedupKeyError``.
+
+    Valid: a ``str`` of 1..``DEDUP_KEY_MAX_LENGTH`` characters fully matching
+    ``[A-Za-z0-9._:-]+`` (``fullmatch``, so a trailing newline is rejected).
+    Messages are fixed text and never echo the key.
+    """
+    if not isinstance(key, str):
+        raise JobDedupKeyError("dedup_key must be a string")
+    if not 1 <= len(key) <= DEDUP_KEY_MAX_LENGTH:
+        raise JobDedupKeyError(f"dedup_key must be 1 to {DEDUP_KEY_MAX_LENGTH} characters")
+    if _DEDUP_KEY_RE.fullmatch(key) is None:
+        raise JobDedupKeyError("dedup_key contains characters outside [A-Za-z0-9._:-]")
+    return key
 
 
 class _Registration:

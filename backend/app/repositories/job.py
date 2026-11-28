@@ -11,10 +11,11 @@ ownership.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, case, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.dml import Update
 
@@ -45,6 +46,48 @@ class JobRepository:
         """Stage a new job. The caller commits."""
         self._session.add(job)
         return job
+
+    def insert_once(
+        self,
+        *,
+        job_type: str,
+        payload: dict[str, object],
+        dedup_key: str,
+        max_attempts: int,
+        run_at: datetime,
+    ) -> uuid.UUID | None:
+        """Insert a job unless ``dedup_key`` already exists. Never commits.
+
+        The dedup constraint is the EXPLICIT conflict target
+        (``ON CONFLICT ON CONSTRAINT uq_jobs_dedup_key DO NOTHING``), so any
+        other unique/PK violation still raises. Returns the new id, or None
+        when the key already existed (the existing row is not touched).
+        Core inserts do not apply server defaults for ORM-only behavior, so
+        every non-nullable column is set explicitly.
+        """
+        now = datetime.now(run_at.tzinfo or UTC)
+        stmt = (
+            pg_insert(Job)
+            .values(
+                id=uuid.uuid4(),
+                job_type=job_type,
+                payload=payload,
+                status=STATUS_PENDING,
+                attempts=0,
+                max_attempts=max_attempts,
+                run_at=run_at,
+                dedup_key=dedup_key,
+                created_at=now,
+                updated_at=now,
+            )
+            .on_conflict_do_nothing(constraint="uq_jobs_dedup_key")
+            .returning(Job.id)
+        )
+        return self._session.execute(stmt).scalar_one_or_none()
+
+    def get_id_by_dedup_key(self, dedup_key: str) -> uuid.UUID | None:
+        """Return the id of the job carrying ``dedup_key``, if any (read-only)."""
+        return self._session.scalars(select(Job.id).where(Job.dedup_key == dedup_key)).one_or_none()
 
     def get(self, job_id: uuid.UUID) -> Job | None:
         return self._session.get(Job, job_id)

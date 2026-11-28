@@ -28,6 +28,11 @@ Design notes relevant to the schema (so later commits need no migration churn):
 - **At-least-once.** A crash between claim and completion leaves a stale
   ``running`` row that recovery requeues, so a handler may run more than once;
   handlers must be idempotent (see the demo handler).
+- **Idempotent enqueue.** ``dedup_key`` (nullable, UNIQUE) identifies a logical
+  occurrence for ``JobQueue.enqueue_once`` (scheduler slots). Ordinary enqueue
+  leaves it NULL (many NULLs are allowed). Deduplication holds only while the
+  row carrying the key is retained; purging old jobs would allow the key to be
+  enqueued again.
 - **Bounded, sanitized errors.** ``last_error`` stores a short, sanitized
   message only — never full tracebacks and never secrets. The column length is
   bounded and callers truncate to it.
@@ -45,6 +50,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
@@ -75,6 +81,9 @@ DEFAULT_MAX_ATTEMPTS: Final = 5
 # this; the column enforces it as a hard limit.
 MAX_LAST_ERROR_LENGTH: Final = 2000
 
+# Maximum length of ``dedup_key`` (characters).
+DEDUP_KEY_MAX_LENGTH: Final = 128
+
 _STATUSES_SQL: Final = ", ".join(f"'{s}'" for s in JOB_STATUSES)
 
 
@@ -90,6 +99,11 @@ class Job(Base):
         CheckConstraint(
             f"last_error IS NULL OR length(last_error) <= {MAX_LAST_ERROR_LENGTH}",
             name="last_error_bounded",
+        ),
+        UniqueConstraint("dedup_key", name="uq_jobs_dedup_key"),
+        CheckConstraint(
+            f"dedup_key IS NULL OR (length(dedup_key) BETWEEN 1 AND {DEDUP_KEY_MAX_LENGTH})",
+            name="dedup_key_valid",
         ),
         # Claim query: WHERE status IN (pending, retrying) AND run_at <= now()
         # ORDER BY run_at. A composite index keeps that selection cheap.
@@ -135,6 +149,8 @@ class Job(Base):
     # Short, sanitized failure message (never a full traceback, never secrets).
     last_error: Mapped[str | None] = mapped_column(String(MAX_LAST_ERROR_LENGTH), default=None)
 
+    # Identity of a logical occurrence for idempotent enqueue (NULL = none).
+    dedup_key: Mapped[str | None] = mapped_column(String(DEDUP_KEY_MAX_LENGTH), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # NOTE: `onupdate` is applied on ORM flush, not a database trigger.
     updated_at: Mapped[datetime] = mapped_column(

@@ -38,6 +38,10 @@ class JobPayloadError(JobError):
     """The payload is invalid (wrong shape, failed validation, or too large)."""
 
 
+class JobDedupKeyError(JobError):
+    """The deduplication key is invalid, or could not be resolved."""
+
+
 class JobExecutionError(JobError):
     """A handler failure carrying a safe, controlled error code.
 

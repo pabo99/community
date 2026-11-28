@@ -204,6 +204,12 @@ Scheduling configuration belongs to persisted product/integration configuration 
 
 Workers must recover safely from abandoned `RUNNING` jobs after crashes/restarts, subject to job idempotency rules.
 
+### Idempotent enqueue (implemented in M1-12a)
+- `jobs.dedup_key` is nullable (ordinary `enqueue()` leaves it NULL; many NULLs are allowed) with the named UNIQUE constraint `uq_jobs_dedup_key` and the CHECK `ck_jobs_dedup_key_valid` (1 to 128 characters). Valid keys are ASCII `[A-Za-z0-9._:-]+`, validated in the service layer (`JobDedupKeyError`, messages never echo the key).
+- `JobQueue.enqueue_once(job_type, payload, *, dedup_key, max_attempts, run_at) -> EnqueueOnceResult(job_id, created)` uses `INSERT ... ON CONFLICT ON CONSTRAINT uq_jobs_dedup_key DO NOTHING`. Only that constraint is the conflict target, so other unique/PK violations still raise. `created=True` means this call inserted and committed a new job. `created=False` means a job with that key already existed in any status, `job_id` is the existing job's id, and nothing was inserted or modified.
+- The key is the identity of the logical occurrence. `job_type`, `payload`, `max_attempts` and `run_at` of a duplicate call are not compared or applied: conflicting payloads for the same key are ignored and the first writer wins. A concurrent second session blocks until the first transaction commits (then reports a duplicate) or rolls back (then inserts).
+- Deduplication is guaranteed only while the row carrying the key is retained. There is no job retention/cleanup yet; if old jobs are purged, the same key could be enqueued again. Downgrading the migration discards all dedup keys.
+
 ### Worker (implemented in M1-11c)
 
 - The worker is a separate process (`python -m app.cli.worker`, Compose `worker` service) using the backend image. The API and worker both call `register_job_definitions()` at startup, so payload types are registered explicitly in each process. Handlers are registered only in the worker (`app.worker`).
