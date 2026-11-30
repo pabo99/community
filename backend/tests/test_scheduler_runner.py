@@ -253,6 +253,20 @@ def test_startup_failures_clean_up_without_leaking_message(
     assert "event=scheduler_started" not in caplog.text
 
 
+@pytest.mark.parametrize("interrupt_on", ["add_job", "add_listener", "start"])
+def test_interrupted_startup_cleans_up_once_and_propagates(
+    definitions: tuple[ScheduleDefinition, ...], interrupt_on: str
+) -> None:
+    scheduler = FakeScheduler(interrupt_on=interrupt_on)
+    disposed: list[bool] = []
+    with pytest.raises(KeyboardInterrupt):
+        _runner(
+            definitions, scheduler, threading.Event(), dispose=lambda: disposed.append(True)
+        ).run()
+    assert disposed == [True]
+    assert scheduler.shutdown_args == ([False] if interrupt_on == "start" else [])
+
+
 def test_scheduler_factory_failure_disposes_and_returns_1(
     definitions: tuple[ScheduleDefinition, ...], caplog: pytest.LogCaptureFixture
 ) -> None:

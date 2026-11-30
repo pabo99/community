@@ -20,12 +20,14 @@ class FakeScheduler:
         order: list[str] | None = None,
         *,
         fail_on: str | None = None,
+        interrupt_on: str | None = None,
         shutdown_gate: threading.Event | None = None,
         on_start: Callable[[FakeScheduler], None] | None = None,
         on_shutdown: Callable[[FakeScheduler], None] | None = None,
     ) -> None:
         self.order = order if order is not None else []
         self.fail_on = fail_on
+        self.interrupt_on = interrupt_on
         self.shutdown_gate = shutdown_gate
         self.on_start = on_start
         self.on_shutdown = on_shutdown
@@ -35,6 +37,8 @@ class FakeScheduler:
         self.started = False
 
     def _maybe_fail(self, name: str) -> None:
+        if self.interrupt_on == name:
+            raise KeyboardInterrupt
         if self.fail_on == name:
             raise RuntimeError(f"boom {SECRET}")
 

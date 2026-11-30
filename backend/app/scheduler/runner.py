@@ -28,8 +28,7 @@ Shutdown
     timeout ``scheduler_shutdown_timeout`` is logged and the runner proceeds to
     cleanup and returns 0: an abandoned in-flight enqueue is safe because
     ``enqueue_once`` is idempotent per slot key and missed slots are not
-    recovered anyway. (An abandoned executor thread can still delay interpreter
-    exit; the second signal or the container kill is the backstop.)
+    recovered anyway.
 
 Logging
     Only allow-listed fields are emitted. Exception messages, tracebacks,
@@ -165,23 +164,31 @@ class SchedulerRunner:
         """Start, block until ``stop``, shut down. Returns the process exit code."""
         scheduler: SchedulerLike | None = None
         start_attempted = False
+        started = False
+        # Success-flag pattern: cleanup also runs for BaseException (for example a
+        # KeyboardInterrupt from a second signal), which then keeps propagating.
         try:
-            scheduler = self._scheduler_factory()
-            scheduler.add_listener(_on_scheduler_event, _LISTENER_MASK)
-            self.register_jobs(scheduler)
-            start_attempted = True  # a failing start() may leave threads behind
-            scheduler.start()
-            log_event(logger, "scheduler_started", count=len(self._definitions))
-        except Exception as exc:
-            log_event(
-                logger,
-                "scheduler_startup_failed",
-                logging.ERROR,
-                exc_class=type(exc).__name__,
-            )
-            if start_attempted and scheduler is not None:
-                _shutdown_quietly(scheduler)
-            self._dispose_resources()
+            try:
+                scheduler = self._scheduler_factory()
+                scheduler.add_listener(_on_scheduler_event, _LISTENER_MASK)
+                self.register_jobs(scheduler)
+                start_attempted = True  # a failing start() may leave threads behind
+                scheduler.start()
+                started = True
+                log_event(logger, "scheduler_started", count=len(self._definitions))
+            except Exception as exc:
+                log_event(
+                    logger,
+                    "scheduler_startup_failed",
+                    logging.ERROR,
+                    exc_class=type(exc).__name__,
+                )
+        finally:
+            if not started:
+                if start_attempted and scheduler is not None:
+                    _shutdown_quietly(scheduler)
+                self._dispose_resources()
+        if not started:
             return 1
         assert scheduler is not None  # noqa: S101 - set above; the failure path returned
         try:

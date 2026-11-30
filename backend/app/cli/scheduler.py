@@ -11,6 +11,12 @@ database is not a startup failure: the engine is lazy and ``fire`` retries
 infrastructure errors with bounded, interruptible waits.
 
 Settings, URLs, payloads and exception messages are never logged or printed.
+Invalid settings report only allow-listed field names.
+
+Shutdown guarantees: the runner's shutdown timeout bounds only the cooperative
+stop sequence, not process termination (a blocked executor thread keeps the
+interpreter alive); the effective bound in Docker is ``stop_grace_period``
+followed by SIGKILL. See ``app.scheduler.runner``.
 The ``apscheduler`` logger can emit tracebacks that contain exception text, so
 :func:`configure_logging` silences it (failures are reported by the runner's
 listeners as ``exc_class`` only).
@@ -58,11 +64,21 @@ def configure_logging(level: str) -> None:
         apscheduler_logger.addHandler(logging.NullHandler())
 
 
+_UNKNOWN_FIELD = "<unknown>"
+_SETTINGS_FIELDS = frozenset(Settings.model_fields)
+
+
 def _report_invalid_settings(exc: ValidationError) -> None:
-    # Only the field location and message: never ``input`` (may hold secrets).
+    """Print a fixed message and only allow-listed ``Settings`` field names.
+
+    Pydantic messages, inputs and context (custom validators may embed values)
+    are never printed; names outside the model are reported as a generic marker.
+    """
+    names: set[str] = set()
     for error in exc.errors(include_input=False, include_url=False, include_context=False):
-        location = ".".join(str(part) for part in error["loc"]) or "settings"
-        print(f"Invalid configuration: {location}: {error['msg']}", file=sys.stderr)
+        first = str(error["loc"][0]) if error["loc"] else ""
+        names.add(first if first in _SETTINGS_FIELDS else _UNKNOWN_FIELD)
+    print(f"Invalid scheduler settings; fields: {', '.join(sorted(names))}", file=sys.stderr)
 
 
 def main(
@@ -91,34 +107,42 @@ def main(
     if not definitions:
         log_event(logger, "no_schedules_enabled")
         return 0
-    # Engine/sessionmaker are lazy: no connection is opened here.
-    if session_factory is None:
-        session_factory = get_sessionmaker()
-        if dispose is None:
-            dispose = get_engine().dispose
     stop_event = stop if stop is not None else threading.Event()
+    restore: Callable[[], None] | None = None
+    dispose_fn = dispose
+    handed_off = False  # once the runner runs, it owns disposal
     try:
-        restore = install_signal_handlers(stop_event) if install_signals else None
-    except Exception as exc:
-        log_event(logger, "scheduler_startup_failed", logging.ERROR, exc_class=type(exc).__name__)
-        if dispose is not None:
-            try:
-                dispose()
-            except Exception:  # noqa: S110 - cleanup must not mask the exit code
-                pass
-        return 1
-    try:
-        return SchedulerRunner(
-            settings,
-            definitions,
-            session_factory=session_factory,
-            stop=stop_event,
-            dispose=dispose,
-            scheduler_factory=scheduler_factory,
-        ).run()
+        try:
+            restore = install_signal_handlers(stop_event) if install_signals else None
+            # Engine/sessionmaker are lazy: no connection is opened here.
+            resolved_factory = session_factory
+            if resolved_factory is None:
+                if dispose_fn is None:
+                    dispose_fn = get_engine().dispose
+                resolved_factory = get_sessionmaker()
+            runner = SchedulerRunner(
+                settings,
+                definitions,
+                session_factory=resolved_factory,
+                stop=stop_event,
+                dispose=dispose_fn,
+                scheduler_factory=scheduler_factory,
+            )
+        except Exception as exc:
+            log_event(
+                logger, "scheduler_startup_failed", logging.ERROR, exc_class=type(exc).__name__
+            )
+            return 1
+        handed_off = True
+        return runner.run()
     finally:
         if restore is not None:
             restore()
+        if not handed_off and dispose_fn is not None:
+            try:
+                dispose_fn()
+            except Exception:  # noqa: S110 - cleanup must not mask the exit code
+                pass
 
 
 if __name__ == "__main__":  # pragma: no cover

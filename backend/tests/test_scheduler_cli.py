@@ -20,10 +20,12 @@ from app.scheduler.schedules import (
     build_schedules,
     validate_schedule_definitions,
 )
+from pydantic import BaseModel, ValidationError, field_validator
 
 from tests._scheduler_fakes import FakeScheduler
 
 _PASSWORD = "dummy-secret-pw"
+_SENTINEL = "sentinel-secret-7c1d"
 _URL = f"postgresql+psycopg://user:{_PASSWORD}@localhost:5432/community_unit"
 _BACKEND = Path(__file__).resolve().parents[1]
 
@@ -289,3 +291,142 @@ def test_configure_logging_is_idempotent() -> None:
     cli.configure_logging("INFO")
     handlers = logging.getLogger("apscheduler").handlers
     assert sum(isinstance(h, logging.NullHandler) for h in handlers) == 1
+
+
+def test_validation_report_exposes_only_allow_listed_field_names(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", _URL)
+    monkeypatch.setenv("SCHEDULER_SHUTDOWN_TIMEOUT_SECONDS", f"0-{_SENTINEL}")
+    monkeypatch.setenv("SCHEDULER_LOG_LEVEL", _SENTINEL)
+    assert cli.main(install_signals=False) == 2
+    captured = capsys.readouterr()
+    assert captured.err.strip() == (
+        "Invalid scheduler settings; fields: "
+        "scheduler_log_level, scheduler_shutdown_timeout_seconds"
+    )
+    assert _SENTINEL not in captured.out + captured.err + caplog.text
+    assert _PASSWORD not in captured.out + captured.err + caplog.text
+
+
+def test_validation_report_hides_custom_validator_messages_and_unknown_names(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class Probe(BaseModel):
+        scheduler_log_level: str = "INFO"
+        not_a_setting: int = 0
+
+        @field_validator("scheduler_log_level", "not_a_setting", mode="before")
+        @classmethod
+        def _check(cls, value: Any) -> Any:
+            raise ValueError(f"custom message {_SENTINEL}")
+
+    with pytest.raises(ValidationError) as caught:
+        Probe(scheduler_log_level="x", not_a_setting=1)
+
+    def failing_settings() -> Settings:
+        raise caught.value
+
+    monkeypatch.setattr(cli, "get_settings", failing_settings)
+    assert cli.main(install_signals=False) == 2
+    captured = capsys.readouterr()
+    assert _SENTINEL not in captured.out + captured.err + caplog.text
+    assert (
+        captured.err.strip() == "Invalid scheduler settings; fields: <unknown>, scheduler_log_level"
+    )
+
+
+def test_engine_acquisition_failure_returns_1_with_fixed_log(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken() -> Any:
+        raise RuntimeError(_SENTINEL)
+
+    monkeypatch.setattr(cli, "get_engine", broken)
+    with caplog.at_level(logging.INFO, logger="app.cli.scheduler"):
+        code = cli.main(
+            settings=_settings(scheduler_demo_enabled=True),
+            install_signals=False,
+            scheduler_factory=_forbidden_factory,
+        )
+    assert code == 1
+    assert "event=scheduler_startup_failed" in caplog.text
+    assert "exc_class=RuntimeError" in caplog.text
+    assert _SENTINEL not in caplog.text
+
+
+def test_sessionmaker_failure_disposes_resolved_engine(
+    monkeypatch: pytest.MonkeyPatch, lazy_spies: dict[str, int], caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken() -> Any:
+        raise RuntimeError(_SENTINEL)
+
+    monkeypatch.setattr(cli, "get_sessionmaker", broken)
+    with caplog.at_level(logging.INFO, logger="app.cli.scheduler"):
+        code = cli.main(
+            settings=_settings(scheduler_demo_enabled=True),
+            install_signals=False,
+            scheduler_factory=_forbidden_factory,
+        )
+    assert code == 1
+    assert lazy_spies["engine"] == 1
+    assert _SENTINEL not in caplog.text
+
+
+def test_runner_construction_failure_returns_1_and_disposes(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError(_SENTINEL)
+
+    monkeypatch.setattr(cli, "SchedulerRunner", broken)
+    disposed: list[bool] = []
+    with caplog.at_level(logging.INFO, logger="app.cli.scheduler"):
+        code = cli.main(
+            settings=_settings(scheduler_demo_enabled=True),
+            install_signals=False,
+            session_factory=_no_session,
+            dispose=lambda: disposed.append(True),
+        )
+    assert code == 1
+    assert disposed == [True]
+    assert "event=scheduler_startup_failed" in caplog.text
+    assert _SENTINEL not in caplog.text
+
+
+def test_interrupt_before_runner_starts_disposes_restores_and_propagates(
+    monkeypatch: pytest.MonkeyPatch, lazy_spies: dict[str, int]
+) -> None:
+    restored: list[bool] = []
+    monkeypatch.setattr(cli, "install_signal_handlers", lambda _stop: lambda: restored.append(True))
+
+    def interrupted() -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "get_sessionmaker", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(
+            settings=_settings(scheduler_demo_enabled=True), scheduler_factory=_forbidden_factory
+        )
+    assert lazy_spies["engine"] == 1
+    assert restored == [True]
+
+
+def test_interrupted_scheduler_startup_through_cli_propagates_after_cleanup() -> None:
+    disposed: list[bool] = []
+    scheduler = FakeScheduler(interrupt_on="start")
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(
+            settings=_settings(scheduler_demo_enabled=True),
+            stop=threading.Event(),
+            install_signals=False,
+            session_factory=_no_session,
+            dispose=lambda: disposed.append(True),
+            scheduler_factory=lambda: scheduler,
+        )
+    assert disposed == [True]
+    assert scheduler.shutdown_args == [False]
