@@ -422,7 +422,27 @@ Introduce APScheduler only as a producer of jobs, not as the executor of long-ru
 
 **Dependencies:** M1-11.
 
-**Status / split:** delivered in four commits. M1-12a (done): `jobs.dedup_key` and `JobQueue.enqueue_once` (database-backed idempotent enqueue). M1-12b (done): APScheduler dependency, code-defined schedule registry and enqueue-on-fire logic. M1-12c (done): scheduler runner and CLI (`python -m app.cli.scheduler`). M1-12d (implemented): lifecycle hardening, opt-in Compose `scheduler` service (profile `scheduler`), `make scheduler-*` targets and documentation. **Manual acceptance is PENDING (maintainer-run); M1-12 is not accepted/complete until then.** Procedure: README, "Scheduler" > "Manual acceptance".
+**Status / split:** delivered in four commits. M1-12a (done): `jobs.dedup_key` and `JobQueue.enqueue_once` (database-backed idempotent enqueue). M1-12b (done): APScheduler dependency, code-defined schedule registry and enqueue-on-fire logic. M1-12c (done): scheduler runner and CLI (`python -m app.cli.scheduler`). M1-12d (done): lifecycle hardening, opt-in Compose `scheduler` service (profile `scheduler`), `make scheduler-*` targets and documentation. **Status: COMPLETED** (M1-12a, b, c, d implemented; maintainer manual functional acceptance performed). Procedure: README, "Scheduler" > "Manual acceptance".
+
+**Acceptance evidence (maintainer-reported)**
+- Tests: backend suite 543 passed, 0 skipped.
+- Scheduler image built successfully.
+- Default (disabled) configuration exits with code 0 and logs `no_schedules_enabled`.
+- Automatic periodic enqueue at 30 s intervals (demo schedule enabled via shell variables, `.env` untouched); the worker processed the scheduled jobs.
+- Two concurrent scheduler instances produced `job_enqueued` / `job_duplicate_skipped` outcomes for identical slots and job ids.
+- Stop times (normal cooperative path): secondary 0.455 s; primary 0.518 s, exit code 0, `scheduler_stopped` logged. Both containers removed afterwards.
+- PostgreSQL: 11 successful scheduled jobs, 0 duplicate dedup keys.
+- Existing development jobs preserved; database and worker remained operational.
+
+**Known limitations / not validated**
+- The SIGKILL path (Docker forced termination after `stop_grace_period` with a blocked executor thread) was not manually validated. The blocked-thread behavior was shown only in a throwaway local experiment outside Docker. In-flight enqueue under SIGKILL is reasoning from PostgreSQL transaction semantics, not tested.
+- `SCHEDULER_SHUTDOWN_TIMEOUT_SECONDS` bounds only cooperative shutdown, not process termination.
+- Residual slot-attribution window: a callback suspended after APScheduler's misfire check may be attributed to the next slot.
+- No catch-up: missed slots are never recovered.
+- Deduplication is guaranteed only while job rows are retained; dedup rows accumulate with no retention policy.
+- Scheduler settings are shared with the API `Settings`.
+- The advisory lock protects only integration-test sessions.
+- The worker CLI still echoes pydantic validation messages.
 
 ---
 

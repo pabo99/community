@@ -373,8 +373,20 @@ Behavior:
   are interrupted, and the scheduler shuts down cooperatively. The timeout
   (Compose default 8 s) bounds only that cooperative sequence, **not** process
   exit: a thread blocked in a database call can keep the interpreter alive.
-  The effective bound is Docker's `stop_grace_period: 15s` followed by SIGKILL
-  (forced termination). The 7 s difference is the safety margin.
+  CPython joins executor worker threads at interpreter exit without a timeout;
+  this was shown with a throwaway local experiment outside Docker (see the
+  investigation notes), not in a container acceptance run. In that case the
+  effective bound is Docker's `stop_grace_period: 15s` followed by SIGKILL
+  (standard Docker behavior). The 7 s difference to the 8 s timeout is only
+  the intended safety margin for cleanup on the normal path. The SIGKILL path
+  was **not** manually validated. For an in-flight enqueue killed by SIGKILL,
+  the expected outcome is reasoning from PostgreSQL transaction semantics, not
+  a tested result: an uncommitted transaction is rolled back when the
+  connection drops, a committed row persists, the unique dedup key prevents
+  duplicates, and a rolled-back slot is lost (no catch-up). The engine is
+  disposed on the timeout path as well: `Engine.dispose` does not affect
+  checked-out connections (`tests/integration/test_scheduler_engine_dispose.py`,
+  real PostgreSQL).
 - **Images and code.** The scheduler image needs `apscheduler`; images built
   earlier do not contain it, so run `make scheduler-build`. Source is
   bind-mounted without reload: restart the scheduler after code changes and
@@ -387,10 +399,11 @@ Behavior:
   while the job row is retained. There is no job retention yet: the demo adds
   about 1440 rows/day at 60 s (2880 at 30 s), which is why it is opt-in.
 
-#### Manual acceptance (maintainer-run, NOT yet performed)
+#### Manual acceptance (maintainer-run, performed)
 
-Every step below is performed by the maintainer. M1-12 acceptance has **not**
-been done. Nothing here deletes existing jobs or edits `.env`. SQL is read-only
+The maintainer performed the functional acceptance below; the steps remain
+the reproducible procedure. Results are in "Acceptance results" at the end of
+this subsection. Nothing here deletes existing jobs or edits `.env`. SQL is read-only
 via `make db-shell`.
 
 0. Prerequisites (affects dev services): database healthy, migration
@@ -471,6 +484,23 @@ via `make db-shell`.
      AND job_type = 'demo.deterministic'
      AND status IN ('succeeded', 'failed');
    ```
+
+##### Acceptance results (maintainer-reported)
+- Scheduler image built successfully.
+- Default (disabled) configuration: exit code 0 and `no_schedules_enabled` logged.
+- Automatic periodic enqueue at 30 s intervals (demo enabled through shell
+  variables, `.env` untouched); the worker processed the scheduled jobs.
+- Two concurrent scheduler instances produced `job_enqueued` and
+  `job_duplicate_skipped` outcomes for identical slots and job ids.
+- Secondary scheduler stopped in 0.455 s; primary in 0.518 s with exit code 0
+  and `scheduler_stopped` logged. Both containers were removed afterwards.
+- PostgreSQL held 11 successful scheduled jobs and zero duplicate dedup keys;
+  existing development jobs were preserved; database and worker stayed up.
+- Backend suite: 543 passed, 0 skipped.
+- **Not validated manually:** the SIGKILL path (forced termination after
+  `stop_grace_period` with a blocked executor thread) and in-flight enqueue
+  behavior under SIGKILL. The stop times above are the normal cooperative
+  shutdown path only.
 ### Database
 
 PostgreSQL schema changes are managed with Alembic.
