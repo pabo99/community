@@ -2,8 +2,12 @@
 
 :class:`SchedulerRunner` owns the lifecycle of one APScheduler
 ``BackgroundScheduler``: build, register the explicitly enabled schedules, start,
-block until ``stop`` is set, then shut down within a bounded time and release
-resources. Importing this module creates no scheduler, engine, thread or
+block until ``stop`` is set, then run a cooperative shutdown whose wait is capped
+by ``scheduler_shutdown_timeout_seconds`` and release resources. That timeout
+bounds only this cooperative sequence, not process termination: a blocked
+executor thread can keep the interpreter alive, and the effective bound in
+Docker is ``stop_grace_period`` followed by SIGKILL. Importing this module
+creates no scheduler, engine, thread or
 database connection; everything happens inside :meth:`SchedulerRunner.run`.
 
 Producer-only boundary
