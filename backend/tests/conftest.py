@@ -44,6 +44,8 @@ def _reenable_worker_loggers() -> None:
         "app.worker",
         "test.worker.events",
         "app.scheduler.enqueue",
+        "app.scheduler.runner",
+        "app.cli.scheduler",
         "app.scheduler.test",
     ):
         logging.getLogger(name).disabled = False

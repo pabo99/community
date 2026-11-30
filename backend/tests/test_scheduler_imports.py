@@ -15,10 +15,14 @@ before_types = payloads.registered_types()
 with mock.patch.object(sqlalchemy, "create_engine", side_effect=AssertionError("engine")):
     import app.scheduler.slots, app.scheduler.events
     import app.scheduler.schedules, app.scheduler.enqueue
+    import app.scheduler.runner, app.cli.scheduler
 import app.db.engine as eng
 assert not eng.get_engine.cache_info().currsize if hasattr(eng.get_engine, "cache_info") else True
 assert threading.enumerate() == before_threads
 assert payloads.registered_types() == before_types
+import sys
+for name in ("app.worker.runner", "app.worker.handlers", "app.worker.demo_handler"):
+    assert name not in sys.modules, name
 import apscheduler.schedulers.base as base
 import gc
 assert not [o for o in gc.get_objects() if isinstance(o, base.BaseScheduler)]

@@ -27,11 +27,21 @@ ALLOWED_FIELDS: Final[tuple[str, ...]] = (
     "attempt",
     "attempts",
     "lateness_s",
+    "interval_s",
+    "count",
 )
 
 EVENTS: Final[frozenset[str]] = frozenset(
     {
         "schedule_registered",
+        "scheduler_started",
+        "scheduler_stopping",
+        "scheduler_stopped",
+        "scheduler_shutdown_timeout",
+        "scheduler_startup_failed",
+        "job_missed_by_scheduler",
+        "job_skipped_max_instances",
+        "job_callback_error",
         "no_schedules_enabled",
         "job_enqueued",
         "job_duplicate_skipped",
