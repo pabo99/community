@@ -1,8 +1,9 @@
 """Text-level checks of the scheduler Compose service (no YAML dependency).
 
-docker-compose.yml is not mounted into the test container, so the file-based
-checks are skipped there and run when pytest is executed from a checkout
-(`cd backend && uv run pytest tests/test_scheduler_compose.py`).
+The file-based checks need docker-compose.yml. `make test-backend` mounts only
+that file read-only at /docker-compose.yml in the test container; from a host
+checkout or CI (`cd backend && uv run pytest`) it is found at ../docker-compose.yml.
+A missing file fails the tests so a broken mount cannot silently reduce coverage.
 """
 
 from __future__ import annotations
@@ -21,7 +22,11 @@ _MIN_MARGIN_SECONDS = 5
 
 def _scheduler_block() -> str:
     if not _COMPOSE.is_file():
-        pytest.skip("docker-compose.yml is not available in this environment")
+        pytest.fail(
+            f"docker-compose.yml not found at {_COMPOSE}. `make test-backend` must "
+            "mount it read-only into the test container, or run the tests from a "
+            "repository checkout (e.g. CI)."
+        )
     text = _COMPOSE.read_text()
     match = re.search(r"^  scheduler:\n(.*?)(?=^  \S|^\S)", text, re.S | re.M)
     assert match, "scheduler service not found"
