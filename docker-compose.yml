@@ -1,6 +1,6 @@
 # Local development stack for the Community platform.
-# Four-service topology: db, api, worker, frontend. The api and worker share
-# the backend image with different commands.
+# Default topology: db, api, worker, frontend. The api, worker and the optional
+# scheduler (profile "scheduler") share the backend image with different commands.
 
 services:
   db:
@@ -58,6 +58,35 @@ services:
       db:
         condition: service_healthy
 
+  scheduler:
+    # Standalone job producer (never runs handlers). Behind the "scheduler"
+    # profile, so `docker compose up` / `make up` do not start it. Use the
+    # `make scheduler-*` targets (README "Scheduler").
+    profiles: ["scheduler"]
+    build:
+      context: ./backend
+    env_file:
+      - .env
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      # Shell variables override .env without editing it. Demo stays disabled
+      # unless SCHEDULER_DEMO_ENABLED=true is passed (make scheduler-demo-up).
+      SCHEDULER_DEMO_ENABLED: ${SCHEDULER_DEMO_ENABLED:-false}
+      SCHEDULER_DEMO_INTERVAL_SECONDS: ${SCHEDULER_DEMO_INTERVAL_SECONDS:-60}
+      # Cooperative shutdown budget. Must stay well below stop_grace_period
+      # (15s) so the process can finish cleanup before Docker's SIGKILL.
+      SCHEDULER_SHUTDOWN_TIMEOUT_SECONDS: ${SCHEDULER_SHUTDOWN_TIMEOUT_SECONDS:-8}
+    command: ["python", "-m", "app.cli.scheduler"]
+    # Bind-mounted like the worker, without reload: restart after code changes;
+    # rebuild the image after dependency changes (apscheduler).
+    volumes:
+      - ./backend/app:/app/app
+    # Exit 0 (no schedules / graceful stop) is not restarted; nonzero exits are.
+    restart: on-failure
+    stop_grace_period: 15s
+    depends_on:
+      db:
+        condition: service_healthy
   frontend:
     build:
       context: ./frontend

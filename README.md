@@ -319,6 +319,158 @@ WHERE id IN ('<uuid>', '<uuid>')
   AND status IN ('succeeded', 'failed');
 ```
 
+### Scheduler
+
+The optional `scheduler` service runs `python -m app.cli.scheduler` from the
+backend image. It is a **job producer only**: one APScheduler 3.11
+`BackgroundScheduler` (UTC, in-memory job store) calls `JobQueue.enqueue_once`
+for each enabled schedule, and the `worker` executes the jobs. It never runs
+handlers.
+
+It sits behind the Compose profile `scheduler`, so `make up` does **not** start
+it. By default no schedule is enabled: the process logs `no_schedules_enabled`
+and exits with code 0. The only schedule today is the demo
+(`demo.deterministic.periodic`), disabled unless explicitly enabled.
+
+Make targets (all use `--profile scheduler` and `--no-deps`; they never touch
+PostgreSQL or other services, run migrations or delete jobs):
+
+| Target | Effect |
+| --- | --- |
+| `make scheduler-build` | Build only the scheduler image |
+| `make scheduler-up` | Start with the default config (no schedules, exits 0) |
+| `make scheduler-demo-up interval=30` | Start with the demo enabled (shell variables, `.env` untouched) |
+| `make scheduler-second interval=30` | Start a second concurrent instance named `community-scheduler-second` |
+| `make scheduler-second-stop` | Gracefully stop the second instance (removed on exit) |
+| `make scheduler-logs` | Follow scheduler logs |
+| `make scheduler-stop` | Graceful stop (SIGTERM) of the compose-managed scheduler |
+| `make scheduler-down` | Remove only the scheduler container |
+
+Configuration (defaults; the Compose service reads `.env` but its
+`environment:` block overrides the first three from **shell variables**):
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `SCHEDULER_DEMO_ENABLED` | `false` | Compose default `false` |
+| `SCHEDULER_DEMO_INTERVAL_SECONDS` | `60` | Valid range 10..86400 |
+| `SCHEDULER_SHUTDOWN_TIMEOUT_SECONDS` | `8` (Compose) / `10.0` (Settings) | Cooperative shutdown budget |
+| `SCHEDULER_ENQUEUE_MAX_ATTEMPTS` | `5` | Database retries per slot |
+| `SCHEDULER_DB_RETRY_BASE_SECONDS` / `_CAP_SECONDS` | `1.0` / `10.0` | Retry backoff |
+| `SCHEDULER_LOG_LEVEL` | `INFO` | |
+
+Logs are `key=value` events without payloads, URLs or exception messages:
+`scheduler_started`, `schedule_registered`, `job_enqueued`,
+`job_duplicate_skipped`, `job_missed_by_scheduler`, `job_skipped_max_instances`,
+`job_callback_error`, `scheduler_stopping`, `scheduler_stopped`,
+`scheduler_shutdown_timeout`, `scheduler_startup_failed`, `no_schedules_enabled`.
+
+Behavior:
+
+- **Exit codes.** `0` graceful stop or no schedules; `2` invalid settings;
+  `1` unrecoverable startup failure. Compose uses `restart: on-failure`: exit 0
+  is not restarted, nonzero exits are restarted with Docker's backoff.
+- **Shutdown.** SIGTERM/SIGINT sets a stop event, pending database retry waits
+  are interrupted, and the scheduler shuts down cooperatively. The timeout
+  (Compose default 8 s) bounds only that cooperative sequence, **not** process
+  exit: a thread blocked in a database call can keep the interpreter alive.
+  The effective bound is Docker's `stop_grace_period: 15s` followed by SIGKILL
+  (forced termination). The 7 s difference is the safety margin.
+- **Images and code.** The scheduler image needs `apscheduler`; images built
+  earlier do not contain it, so run `make scheduler-build`. Source is
+  bind-mounted without reload: restart the scheduler after code changes and
+  rebuild after dependency changes. The api/worker images do not need
+  apscheduler.
+- **Limitations.** No catch-up: missed slots are never recovered. A callback
+  suspended after APScheduler's misfire check may be attributed to the next
+  slot, suppressing that slot's enqueue through deduplication (see
+  `docs/technical-design.md` section 9). Deduplication is guaranteed only
+  while the job row is retained. There is no job retention yet: the demo adds
+  about 1440 rows/day at 60 s (2880 at 30 s), which is why it is opt-in.
+
+#### Manual acceptance (maintainer-run, NOT yet performed)
+
+Every step below is performed by the maintainer. M1-12 acceptance has **not**
+been done. Nothing here deletes existing jobs or edits `.env`. SQL is read-only
+via `make db-shell`.
+
+0. Prerequisites (affects dev services): database healthy, migration
+   `5f9b2e7c3a41` applied, worker running current code.
+   ```bash
+   docker compose up -d --no-deps worker     # or: docker compose restart worker
+   docker compose ps
+   ```
+1. Rebuild only the scheduler image (api/worker do not need apscheduler; to
+   rebuild them anyway: `docker compose build api worker`).
+   ```bash
+   make scheduler-build
+   ```
+2. Default, no schedules: logs `no_schedules_enabled`, exit code 0, no restart.
+   ```bash
+   make scheduler-up
+   make scheduler-logs        # Ctrl+C to leave
+   docker compose --profile scheduler ps -a scheduler
+   docker inspect -f '{{.State.ExitCode}} {{.State.Status}} {{.RestartCount}}' "$(docker compose --profile scheduler ps -a -q scheduler)"   # 0 exited 0
+   ```
+3. Enable the demo with a short valid interval (`.env` untouched).
+   ```bash
+   make scheduler-demo-up interval=30
+   ```
+4. Observe enqueue (`scheduler_started`, `schedule_registered`, one
+   `job_enqueued` per ~30 s slot) and worker execution.
+   ```bash
+   make scheduler-logs
+   docker compose logs --since 5m worker | grep -E "job_(claimed|succeeded)"
+   ```
+5. Verify persisted keys and terminal states (expect `succeeded`, attempts 1,
+   keys `demo.deterministic.periodic:YYYYMMDDTHHMMSSZ` on the 30 s grid).
+   ```bash
+   make db-shell
+   ```
+   ```sql
+   SELECT id, status, attempts, dedup_key, run_at, started_at, finished_at, last_error
+   FROM jobs WHERE dedup_key LIKE 'demo.deterministic.periodic:%'
+   ORDER BY created_at DESC LIMIT 10;
+   ```
+6. Deduplication with two instances: start a second one, wait at least two
+   slots (over 60 s), then check.
+   ```bash
+   make scheduler-second interval=30
+   docker logs community-scheduler-second | grep -E "job_(enqueued|duplicate_skipped)"
+   make scheduler-logs
+   ```
+   ```sql
+   SELECT dedup_key, count(*) FROM jobs
+   WHERE dedup_key LIKE 'demo.deterministic.periodic:%'
+   GROUP BY 1 HAVING count(*) > 1;   -- must return zero rows
+   ```
+   For a slot, one instance logs `job_enqueued` and the other
+   `job_duplicate_skipped` (or one instance wins every slot). Then stop it:
+   ```bash
+   make scheduler-second-stop
+   ```
+7. Graceful shutdown: expect exit code 0, `scheduler_stopping` then
+   `scheduler_stopped` in the logs, and a stop time well under 15 s.
+   ```bash
+   time make scheduler-stop
+   docker inspect -f '{{.State.ExitCode}}' "$(docker compose --profile scheduler ps -a -q scheduler)"
+   make scheduler-logs
+   ```
+8. Return to the default disabled configuration, and confirm `.env` was never
+   edited.
+   ```bash
+   make scheduler-down
+   make scheduler-up          # optional: default exits 0 with no schedules
+   make scheduler-down
+   ```
+   Optional cleanup of demo jobs, only by explicitly selected ids of terminal
+   demo jobs (never by `LIKE` or blanket deletes; run by the maintainer):
+   ```sql
+   -- first list candidates, then put the chosen ids below
+   DELETE FROM jobs
+   WHERE id IN (/* explicit ids */)
+     AND job_type = 'demo.deterministic'
+     AND status IN ('succeeded', 'failed');
+   ```
 ### Database
 
 PostgreSQL schema changes are managed with Alembic.

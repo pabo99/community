@@ -7,7 +7,9 @@ COMPOSE := docker compose
 
 .PHONY: up down logs logs-api logs-worker test test-backend test-frontend test-e2e \
         db-up test-db-create migrate migration lint format format-check db-shell \
-        bootstrap-admins seed demo-job
+        bootstrap-admins seed demo-job \
+        scheduler-build scheduler-up scheduler-demo-up scheduler-second \
+        scheduler-second-stop scheduler-logs scheduler-stop scheduler-down
 
 # --- Stack lifecycle ---
 # Start the development stack (database, API, frontend and job worker).
@@ -128,3 +130,40 @@ demo-job:
 	@test -n "$(scenario)" || (echo 'usage: make demo-job scenario=success|flaky|always_fail [args="--max-attempts 2"]' && exit 1)
 	$(COMPOSE) run --rm --no-deps -v ./backend:/app -w /app api \
 	  uv run --frozen python -m app.cli.enqueue_demo --scenario "$(scenario)" $(args)
+# --- Scheduler (optional profile; excluded from `make up`) ---
+# All targets use --profile scheduler and --no-deps (or act on the scheduler
+# container only): PostgreSQL and the other services are never started,
+# restarted or removed, and nothing here runs migrations or deletes jobs.
+# The scheduler is a job producer; the running worker executes the jobs.
+# Demo interval in seconds for the scheduler-*demo*/second targets (10..86400).
+interval ?= 30
+SCHEDULER_COMPOSE := $(COMPOSE) --profile scheduler
+SCHEDULER_SECOND_NAME := community-scheduler-second
+# Build only the scheduler image (needed once so it contains apscheduler).
+scheduler-build:
+	$(SCHEDULER_COMPOSE) build scheduler
+# Default configuration: no schedules enabled. Logs no_schedules_enabled and
+# exits 0 (not restarted).
+scheduler-up:
+	$(SCHEDULER_COMPOSE) up -d --no-deps scheduler
+# Enable the demo schedule for manual acceptance without editing .env:
+#   make scheduler-demo-up interval=30
+scheduler-demo-up:
+	SCHEDULER_DEMO_ENABLED=true SCHEDULER_DEMO_INTERVAL_SECONDS="$(interval)" \
+	  $(SCHEDULER_COMPOSE) up -d --no-deps scheduler
+# Start a second, concurrent instance (duplicate-prevention check). Stop it
+# with `make scheduler-second-stop`.
+scheduler-second:
+	SCHEDULER_DEMO_ENABLED=true SCHEDULER_DEMO_INTERVAL_SECONDS="$(interval)" \
+	  $(SCHEDULER_COMPOSE) run -d --rm --no-deps --name $(SCHEDULER_SECOND_NAME) scheduler
+# Gracefully stop the second instance (it is removed on exit via --rm).
+scheduler-second-stop:
+	docker stop -t 15 $(SCHEDULER_SECOND_NAME)
+scheduler-logs:
+	$(SCHEDULER_COMPOSE) logs -f scheduler
+# Graceful stop (SIGTERM, 15s grace) of the compose-managed scheduler only.
+scheduler-stop:
+	$(SCHEDULER_COMPOSE) stop scheduler
+# Remove only the scheduler container (stops it first if running).
+scheduler-down:
+	$(SCHEDULER_COMPOSE) rm -f -s scheduler
