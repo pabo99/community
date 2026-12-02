@@ -16,6 +16,7 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _MAX_WORKER_ID_LENGTH: Final = 128
+_DEMO_DATA_ENVIRONMENTS: Final = frozenset({"development", "test"})
 _LOG_LEVELS: Final = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 
@@ -153,6 +154,16 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
+
+    @property
+    def is_demo_data_allowed(self) -> bool:
+        """Synthetic demo data may only be seeded in development and test.
+
+        A positive allow-list: staging, production, empty or unknown values
+        are NOT allowed. Read-only; there is deliberately no environment
+        variable to override it.
+        """
+        return self.environment.lower() in _DEMO_DATA_ENVIRONMENTS
 
     @property
     def docs_enabled(self) -> bool:

@@ -152,6 +152,45 @@ transaction-level advisory lock and commits its data together with its execution
 record, so concurrent `make seed` invocations are safe and a failure rolls the
 whole run back (leaving nothing recorded, so it can be retried).
 
+### Demo users seed (development/test only)
+
+`make seed` also runs the demo seed `demo_users_v1`, but **only when
+`ENVIRONMENT` is exactly `development` or `test`** (case-insensitive; a positive
+allow-list). In any other environment (`production`, `staging`, empty, unknown)
+the seed command prints `Demo seeds skipped: environment not allowed.`, exits 0,
+and does **not** record the seed, so a later run in an allowed environment still
+executes it. The seed also re-checks the environment itself and refuses to write.
+
+It creates two synthetic people and nothing else (no programs, editions,
+projects, jobs or sessions):
+
+| Display name | Identity (`github`) | Role         |
+| ------------ | ------------------- | ------------ |
+| Demo Admin   | `demo-admin`        | `superadmin` |
+| Demo User    | `demo-user`         | none         |
+
+The identity model only allows the providers `github`, `omegaup` and `discord`
+(a database CHECK), so a dedicated provider would need a migration. The demo
+identities instead use provider `github` with the **non-numeric**
+`provider_user_id` values `demo-admin` / `demo-user`. Real GitHub ids are always
+numeric and OAuth login keys identities on that numeric id, so a real account can
+never match them. They are recognizable by the `demo-` prefix, the fixed
+usernames and the display names above. Ids and `verified_at` are fixed
+constants (deterministic).
+
+The seed is insert-only. If a row already exists for a demo id it is adopted only
+when it is exactly the expected demo identity; any other state (the id owned by a
+different person, extra identities, a role on `demo-user`, the demo username used
+under another id) aborts with a conflict error, writes nothing and is not
+recorded. It never grants a role to an unrelated person. Like every seed it runs
+once (tracked in `seed_executions`) and never deletes data; to regenerate demo
+data, add a new versioned seed id (for example `demo_users_v2`).
+
+Seeding does **not** enable any login mechanism: it creates no sessions and no
+test-authentication setting exists yet. Real superadmins still come from
+`SUPERADMIN_GITHUB_IDS` and `bootstrap-admins` (numeric GitHub ids, which never
+match the demo ids).
+
 Edition status is a temporal value computed from the edition's dates against the
 current UTC date (`upcoming`/`active`/`finished`); it is not stored or set
 manually.

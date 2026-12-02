@@ -72,3 +72,21 @@ def test_missing_required_setting_raises_clear_validation_error(
     assert error.error_count() == 1
     assert error.errors()[0]["type"] == "missing"
     assert error.errors()[0]["loc"] == ("required_value",)
+
+
+@pytest.mark.parametrize("environment", ["development", "test", "Development", "TEST"])
+def test_demo_data_allowed_in_development_and_test(environment: str) -> None:
+    assert Settings(database_url=_DUMMY_DB_URL, environment=environment).is_demo_data_allowed
+
+
+@pytest.mark.parametrize(
+    "environment", ["production", "prod", "staging", "", " ", " development", "tests", "anything"]
+)
+def test_demo_data_not_allowed_elsewhere(environment: str) -> None:
+    assert not Settings(database_url=_DUMMY_DB_URL, environment=environment).is_demo_data_allowed
+
+
+def test_settings_have_no_test_auth_field_yet() -> None:
+    # M1-13a seeds demo users only; the test-auth capability arrives in M1-13b.
+    assert not any("test_auth" in name for name in Settings.model_fields)
+    assert "is_demo_data_allowed" not in Settings.model_fields  # property, no env var

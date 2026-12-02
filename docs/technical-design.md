@@ -645,6 +645,22 @@ and other existing records (including their UUIDs and dates) are preserved.
 `make bootstrap-programs` command and its CLI were removed in favor of this
 single code path.
 
+### 20.1a Demo users seed (M1-13a)
+
+`demo_users_v1` (`app/seeds/demo_users.py`) lives in `DEMO_SEEDS`, separate from
+`ALL_SEEDS`. The seed CLI runs it only when `Settings.is_demo_data_allowed`
+(`environment.lower()` in `{development, test}`; read-only property, no env var);
+otherwise it prints a fixed message and does not record it. The seed repeats the
+check and raises `DemoSeedNotAllowedError` before any write, so the runner rolls
+back and records nothing. It creates `Demo Admin` (`superadmin`) and `Demo User`
+with provider `github` and non-numeric `provider_user_id` `demo-admin` /
+`demo-user` (the provider CHECK allows only github/omegaup/discord; a new
+provider would need a migration). Person/identity ids are `uuid5` of a fixed
+namespace and `verified_at` is fixed. Existing rows are adopted only on an exact
+match; anything else raises `DemoSeedConflictError` (fixed message) before any
+write. It creates no sessions and enables no authentication; the test-auth
+capability is M1-13b.
+
 ### 20.2 Dev-only cleanup command
 
 `python -m app.cli.cleanup_dev_programs` is a controlled maintenance tool for

@@ -459,6 +459,11 @@ Make local UI/product development possible without real external credentials.
 
 **Dependencies:** M1-07, M1-08.
 
+**Status: IN PROGRESS (M1-13 is NOT complete).**
+
+- 13a (environment-restricted demo users seed `demo_users_v1`): implemented.
+- 13b (backend test authentication), 13c (frontend), 13d (docs/acceptance): pending.
+
 ---
 
 ### M1-14 — Establish critical E2E foundation
