@@ -1,4 +1,8 @@
-"""Text-level checks that published Compose ports bind to loopback by default."""
+"""Text-level checks that published Compose ports bind to loopback by default.
+
+Requires docker-compose.yml and .env.example (mounted read-only by
+`make test-backend`, or present in a repository checkout). Missing files fail.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +21,10 @@ _SERVICES = ["db", "api", "worker", "scheduler", "frontend"]
 
 def _read(path: Path) -> str:
     if not path.is_file():
-        pytest.fail(f"{path.name} not found at {path}.")
+        pytest.fail(
+            f"{path.name} not found at {path}: `make test-backend` must mount it "
+            "read-only or the tests must run from a repository checkout (CI)."
+        )
     return path.read_text()
 
 
@@ -74,8 +81,11 @@ def test_internal_hosts_preserved() -> None:
 
 def test_env_example_documents_variables_and_warning() -> None:
     if not _ENV_EXAMPLE.is_file():
-        # `make test-backend` mounts only docker-compose.yml; host/CI runs check it.
-        pytest.skip(".env.example is not mounted in this environment")
+        pytest.fail(
+            ".env.example not found: `make test-backend` must mount it read-only "
+            "(-v ./.env.example:/.env.example:ro) or the tests must run from a "
+            "repository checkout (CI)."
+        )
     text = _ENV_EXAMPLE.read_text()
     assert "API_BIND_ADDRESS" in text
     assert "FRONTEND_BIND_ADDRESS" in text

@@ -52,10 +52,11 @@ test-db-create: db-up
 # Runs the full backend suite (unit + real-PostgreSQL integration). Ensures the
 # database service is up/healthy and the test database exists first, so no
 # `make up` is required beforehand. Joins the compose network to reach db.
-# Compose configuration tests need docker-compose.yml: only that file is mounted,
-# read-only (never .env, the Docker socket or the whole repository).
+# Compose/env-example configuration tests need docker-compose.yml and
+# .env.example: only those two single files are mounted, read-only (.env is never
+# mounted, nor the Docker socket or the whole repository).
 test-backend: test-db-create
-	$(COMPOSE) run --rm -v ./backend:/app -v ./docker-compose.yml:/docker-compose.yml:ro -w /app api \
+	$(COMPOSE) run --rm -v ./backend:/app -v ./docker-compose.yml:/docker-compose.yml:ro -v ./.env.example:/.env.example:ro -w /app api \
 	  uv run --frozen --group dev pytest
 
 # Runs the frontend unit suite once (not watch mode) in the frontend image.

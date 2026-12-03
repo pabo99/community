@@ -90,7 +90,7 @@ Run backend checks through Compose: `make test-backend`, `make lint`,
 `make format`. With `uv` installed locally you can also run `uv run pytest`
 directly from `backend/`. `make test-backend` starts a healthy PostgreSQL and
 creates the integration-test database automatically, so no `make up` is needed
-first. The Compose configuration tests need `docker-compose.yml`: `make test-backend` mounts only that file read-only, and a host checkout or CI running `cd backend && uv run pytest` finds it at `../docker-compose.yml`.
+first. The Compose configuration tests need `docker-compose.yml`: `make test-backend` mounts only that file and `.env.example` read-only (`.env` is never mounted), and a host checkout or CI running `cd backend && uv run pytest` finds it at `../docker-compose.yml`.
 
 ### Authentication
 
