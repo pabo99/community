@@ -56,6 +56,28 @@ defined in the [Makefile](Makefile). Some delegate to tooling that arrives in
 later milestone issues and currently print a short note indicating where that
 behavior lands.
 
+### Published ports (loopback by default)
+
+`docker-compose.yml` publishes the API (`API_PORT`, 8000) and the frontend
+(`FRONTEND_PORT`, 5173) on `127.0.0.1` only. `db`, `worker` and `scheduler` are
+not published.
+
+- Machines on the LAN or remote hosts can no longer reach 5173/8000. A browser on
+  the same host (including Docker Desktop and WSL2) keeps working; HMR and the
+  OAuth redirect URI `http://localhost:5173/...` are unchanged.
+- The frontend port also exposes `/api` through the Vite proxy, so both ports must
+  be restricted together.
+- Explicit opt-in: set `FRONTEND_BIND_ADDRESS=0.0.0.0` and/or
+  `API_BIND_ADDRESS=0.0.0.0` in the shell or `.env`, then recreate the containers
+  (maintainer-run), e.g. `FRONTEND_BIND_ADDRESS=0.0.0.0 docker compose up -d --no-deps frontend`.
+- **Warning:** with `TEST_AUTH_ENABLED=true`, a non-loopback bind exposes privileged
+  demo authentication (the demo admin is a superadmin) to every client that can
+  reach the host, also through the Vite proxy.
+- This compose file is for development. Production uses its own deployment and
+  reverse proxy, and `TEST_AUTH_ENABLED` cannot be enabled outside
+  development/test. Loopback binding does not replace session gating for demo
+  sessions, which is a separate upcoming change.
+
 ### Backend
 
 The `api` service runs the FastAPI backend with hot reload in development.
@@ -215,7 +237,8 @@ seed).
 Compose passes `TEST_AUTH_ENABLED` (default `false`) to the `api` service only.
 Shell variables override `.env`. Enabling it requires recreating the api container
 (maintainer-run), e.g. `TEST_AUTH_ENABLED=true docker compose up -d api`. Never
-enable it in production.
+enable it in production. Keep the API and frontend ports on loopback (the default,
+see "Published ports") while it is enabled.
 
 Edition status is a temporal value computed from the edition's dates against the
 current UTC date (`upcoming`/`active`/`finished`); it is not stored or set

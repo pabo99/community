@@ -39,7 +39,9 @@ services:
       db:
         condition: service_healthy
     ports:
-      - "${API_PORT}:8000"
+      # Loopback only by default. Set API_BIND_ADDRESS=0.0.0.0 to opt in explicitly.
+      # WARNING: never expose this port beyond loopback while TEST_AUTH_ENABLED=true.
+      - "${API_BIND_ADDRESS:-127.0.0.1}:${API_PORT}:8000"
 
   worker:
     # api and worker share the backend image/codebase with different commands.
@@ -110,7 +112,10 @@ services:
     depends_on:
       - api
     ports:
-      - "${FRONTEND_PORT}:5173"
+      # Loopback only by default. Set FRONTEND_BIND_ADDRESS=0.0.0.0 to opt in explicitly.
+      # WARNING: never expose this port beyond loopback while test authentication is
+      # enabled on the api service (the Vite proxy forwards /api to the API).
+      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT}:5173"
 
 volumes:
   db-data:
