@@ -102,7 +102,7 @@ Where useful, TypeScript API types/client code should be generated from the back
 
 ### Authentication
 
-GitHub OAuth is the only initial login mechanism.
+GitHub OAuth is the only production login mechanism. The development/test-only test authentication described below is never available in production.
 
 Flow:
 
@@ -120,7 +120,9 @@ Cookies should use appropriate `HttpOnly`, `Secure`, and `SameSite` settings in 
 
 The gate is `Settings.is_test_auth_active` (`test_auth_enabled` and environment allowed), used for the router mount, `GET /api/auth/config`, the request-time check and demo session authorization. Demo principals are identified only by the exact synthetic identities (provider `github`, `provider_user_id` `demo-admin`/`demo-user`), never by display name or username. `get_current_session` detects them in the same `user_sessions` query via an `EXISTS` subquery on `external_identities`, so ordinary sessions cost no extra statement. When the gate is inactive a demo session gets the same 401 as an anonymous request (no cookie clearing, no writes). When active, a demo session is additionally capped at eight hours from `created_at` (database time; covers sessions issued before the 8-hour TTL, whose `expires_at` is not modified) and re-verified against the seed rules (fail closed). New demo sessions get an eight-hour `expires_at` and cookie `Max-Age`; real OAuth sessions keep `session_ttl_seconds`. Limitation: sessions rejected only because the gate was inactive are not revoked and work again if the gate reopens, within their effective lifetime. Rejections log `demo_session_rejected reason=test_auth_inactive|demo_identity_inconsistent|demo_session_expired` on `app.auth`.
 
-Login-CSRF mitigation (hardening C): `POST /api/test-auth/login` is an unauthenticated mutation, so after the gate it runs two header guards as router dependencies and parses the body only afterwards (FastAPI would otherwise parse and reject the body before any dependency runs): `Sec-Fetch-Site` present and not `same-origin`/`none` gives 403; `Content-Type` not exactly `application/json` (case-insensitive, optional single `charset=utf-8`, no other parameters, no `+json`, no multiple values) gives 415; then malformed or invalid JSON gives 422 without echoing submitted values. Precedence: 404 > 403 > 415 > 422. Absent `Sec-Fetch-Site` is allowed (CLI/CI). Rejections create no session or cookie and log a fixed `test_auth_login_rejected reason=fetch_site|content_type` WARNING. The helpers live in `app/auth/request_guards.py`. Residual risks: loopback binding does not remove browser-mediated localhost cross-origin risk; Vite is configured with `server.cors: false` (the app is same-origin through the `/api` proxy), so the dev server no longer approves preflights from other localhost ports, which also closes the cross-port JSON `fetch` path for browsers without `Sec-Fetch-Site` (Safari < 16.4, Firefox < 90); cross-origin dev tools such as Storybook must use the proxy or an explicit override. Vite still proxies requests to an API without CORS/Origin checks (simple requests need no preflight, covered by the `Sec-Fetch-Site` and Content-Type guards); local non-browser processes and same-origin XSS are not mitigated. Candidate follow-up (not implemented): an API-side `Origin` check. M1-13c must send a JSON body through `apiPost` (it sets `Content-Type: application/json` when a body is present).
+Login-CSRF mitigation (hardening C): `POST /api/test-auth/login` is an unauthenticated mutation, so after the gate it runs two header guards as router dependencies and parses the body only afterwards (FastAPI would otherwise parse and reject the body before any dependency runs): `Sec-Fetch-Site` present and not `same-origin`/`none` gives 403; `Content-Type` not exactly `application/json` (case-insensitive, optional single `charset=utf-8`, no other parameters, no `+json`, no multiple values) gives 415; then malformed or invalid JSON gives 422 without echoing submitted values. Precedence: 404 > 403 > 415 > 422. Absent `Sec-Fetch-Site` is allowed (CLI/CI). Rejections create no session or cookie and log a fixed `test_auth_login_rejected reason=fetch_site|content_type` WARNING. The helpers live in `app/auth/request_guards.py`. Residual risks: loopback binding does not remove browser-mediated localhost cross-origin risk; Vite is configured with `server.cors: false` (the app is same-origin through the `/api` proxy), so the dev server no longer approves preflights from other localhost ports, which also closes the cross-port JSON `fetch` path for browsers without `Sec-Fetch-Site` (Safari < 16.4, Firefox < 90); cross-origin dev tools such as Storybook must use the proxy or an explicit override. Vite still proxies requests to an API without CORS/Origin checks (simple requests need no preflight, covered by the `Sec-Fetch-Site` and Content-Type guards); local non-browser processes and same-origin XSS are not mitigated. Candidate follow-up (not implemented): an API-side `Origin` check. The development login UI (M1-13c) sends the JSON body through `apiPost`, which sets `Content-Type: application/json`.
+Network exposure and UI: the development Compose file publishes the API and frontend on `127.0.0.1` by default (`API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS` are an explicit opt-in; a non-loopback bind with test authentication enabled exposes the demo superadmin login). Demo sessions last eight hours. The login endpoint is documented in OpenAPI only while it is mounted (request body inline from `TestAuthLoginRequest`; responses 204, 403, 404, 409, 415, 422). The frontend reads `GET /api/auth/config` at runtime (no build-time flag, fail closed) and shows a "Development login" section with two predefined buttons; it reuses the auth store, `fetchMe` and the route guards, and GitHub remains the primary sign-in. Settings validation errors never echo input values (`hide_input_in_errors`). Known limitations (non-revoked demo sessions, once-only seed, demo superadmin role persisting in any database that holds the seed, absent `Sec-Fetch-Site` allowed, local non-browser processes) are listed in `docs/milestone-1.md`, M1-13, and the enable/disable procedure in the README.
+
 ### Authorization
 
 Authentication answers "who are you?"; application data answers "what may you do?".
@@ -300,7 +302,7 @@ Focus on meaningful behavior, stores/composables, permissions, and workflow comp
 
 - Playwright
 - small set of critical contributor/mentor/admin workflows
-- deterministic test authentication instead of real GitHub OAuth in E2E
+- deterministic test authentication instead of real GitHub OAuth in E2E: the mechanism exists since M1-13 (`POST /api/test-auth/login` with handle `admin` or `user`, JSON `Content-Type`, `development`/`test` environment only, `TEST_AUTH_ENABLED=true` on the api service, demo seed applied, demo sessions limited to eight hours). The Playwright suite itself and its data reset strategy are M1-14 and are not implemented yet
 
 Flaky required tests are treated as test bugs. Do not normalize repeated retries until green.
 
@@ -321,7 +323,7 @@ API and worker use the same backend image/codebase with different commands.
 
 Development supports hot reload for FastAPI and Vite.
 
-PostgreSQL is not publicly exposed by default.
+PostgreSQL is not publicly exposed by default. The API and frontend ports are published on `127.0.0.1` only unless `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS` opt in to another address.
 
 ### Repository shape
 
@@ -383,7 +385,7 @@ make db-shell
 make seed
 ```
 
-Seed/demo data should provide useful contributor/mentor/admin scenarios without requiring live GitHub/omegaUp credentials.
+Seed/demo data should provide useful contributor/mentor/admin scenarios without requiring live GitHub/omegaUp credentials. Implemented so far: the standard program catalog and, in `development`/`test` only, the `demo_users_v1` users (admin and ordinary user; section 20.1a) used by test authentication (section 6). Mentor scenarios depend on M1-07b, which is not implemented.
 
 Mock integration implementations should allow frontend/product development from stored fixtures.
 
@@ -665,8 +667,12 @@ with provider `github` and non-numeric `provider_user_id` `demo-admin` /
 provider would need a migration). Person/identity ids are `uuid5` of a fixed
 namespace and `verified_at` is fixed. Existing rows are adopted only on an exact
 match; anything else raises `DemoSeedConflictError` (fixed message) before any
-write. It creates no sessions and enables no authentication; the test-auth
-capability is M1-13b.
+write. It creates no sessions and enables no authentication; test
+authentication (section 6) is a separate, explicitly enabled mechanism that
+logs in as these users. The seed is once-only: deleted demo users are not
+recreated (a new seed id is needed). The `demo-admin` person holds `superadmin`
+in any database that contains the seed, so a development database must never be
+restored into production without removing the `demo_users_v1` data.
 
 ### 20.2 Dev-only cleanup command
 

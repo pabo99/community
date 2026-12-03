@@ -175,6 +175,10 @@ transaction-level advisory lock and commits its data together with its execution
 record, so concurrent `make seed` invocations are safe and a failure rolls the
 whole run back (leaving nothing recorded, so it can be retried).
 
+Edition status is a temporal value computed from the edition's dates against the
+current UTC date (`upcoming`/`active`/`finished`); it is not stored or set
+manually.
+
 ### Demo users seed (development/test only)
 
 `make seed` also runs the demo seed `demo_users_v1`, but **only when
@@ -217,100 +221,176 @@ match the demo ids).
 ### Test authentication (development/test only)
 
 `TEST_AUTH_ENABLED` (default `false`) enables `POST /api/test-auth/login`, which
-logs in as the seeded demo users without GitHub. It is allowed **only** when
-`ENVIRONMENT` is exactly `development` or `test` (same allow-list as the demo
-seed).
+logs in as the seeded demo users without GitHub. It exists so the UI and the
+future E2E suite can use authenticated and admin screens without live GitHub
+OAuth. It is allowed **only** when `ENVIRONMENT` is exactly `development` or
+`test` (same allow-list as the demo seed). Compose passes `TEST_AUTH_ENABLED`
+(default `false`) to the `api` service only, not to the worker or scheduler.
 
-- **Startup failure:** `Settings` is shared, so with `TEST_AUTH_ENABLED=true` in any
-  other environment the API, worker, scheduler and CLIs all refuse to start.
-- **Not mounted when disabled:** the route does not exist (404, absent from
-  OpenAPI). When mounted, every request re-checks the flag and environment (404).
-- **Request:** JSON `{"handle": "admin"}` or `{"handle": "user"}` only (any other
-  body is 422, after the header checks below). It resolves the exact `demo-admin` / `demo-user` identities from
-  `demo_users_v1`; it never creates users, identities or roles. Success returns
-  `204 No Content` with the normal session and CSRF cookies (same flags as OAuth).
-- **Login-CSRF protection (hardening C):** the endpoint requires
-  `Content-Type: application/json` (case-insensitive; the only accepted parameter
-  is a single `charset=utf-8`, optionally quoted). Anything else (missing, empty,
-  `text/plain`, form types, `multipart/form-data`, `+json` types, several values,
-  other charsets, unknown or repeated parameters) gets `415` with a fixed message.
-  A request carrying a `Sec-Fetch-Site` header other than `same-origin` or `none`
-  (e.g. `cross-site`, `same-site`, empty, unknown) gets `403` with a fixed message.
-  Clients that do not send `Sec-Fetch-Site` (curl, CI, test clients) are allowed.
-  Precedence: gate `404` > `Sec-Fetch-Site` `403` > Content-Type `415` > body `422`
-  (a rejected request never reaches body parsing, identity lookup or session
-  creation, and sets no cookie). Browsers on other localhost ports or origins send
-  `Sec-Fetch-Site: same-site`/`cross-site` and are rejected. The `422` bodies never
-  echo submitted values. Example:
-  `curl -i -X POST http://127.0.0.1:8000/api/test-auth/login -H 'Content-Type: application/json' -d '{"handle":"admin"}'`.
-  The frontend's `apiPost` already sends a JSON `Content-Type` when given a body, so
-  the login call (M1-13c) must always pass a JSON body (`{handle}`).
-- **Vite CORS disabled:** `server.cors: false` in `frontend/vite.config.ts`. The
-  app is same-origin through the `/api` proxy, so pages or tools on other origins
-  (other `localhost` ports, Storybook, other local apps) can no longer get a CORS
-  preflight approved by the dev server, and browsers block their cross-origin
-  calls. HMR, host binding, `allowedHosts` and the proxy are unchanged. Cross-origin
-  dev tools must go through the proxy/same origin or use an explicit local
-  `server.cors` override. This change takes effect when the dev server restarts
-  (Vite restarts itself when `vite.config.ts` changes; otherwise restart the
-  `frontend` container). Manual acceptance pending.
-- **Remaining exposure (do not over-read this protection):** loopback binding limits
-  network reachability only; it does not stop a browser on the same machine from
-  sending requests to `localhost`. With Vite CORS disabled, other origins can no
-  longer have preflights approved, but Vite still proxies the request (with
-  `Origin` and `Sec-Fetch-Site`) to the API, which has no CORS/Origin check, and
-  "simple" requests need no preflight. Hardening C rejects them in browsers that
-  send `Sec-Fetch-Site` and requires a JSON `Content-Type`. Non-browser local
-  processes (curl, scripts) are not affected by CORS and can log in while the flag
-  is on; same-origin scripts (XSS) can too. Old browsers without `Sec-Fetch-Site`
-  (e.g. Safari < 16.4, Firefox < 90) rely on the JSON requirement, which a
-  cross-port `fetch` can no longer satisfy because the preflight is not approved.
-  None of this replaces the test-auth gate, demo-session gating or the
-  Content-Type/`Sec-Fetch-Site` checks. Possible follow-up, not implemented: an
-  api-side `Origin` check. Details: `.agents/tasks/m1-13b/vite-cors-investigation.md`.
-- **Errors:** `404` if the demo seed has not been run; `409` if the demo identities
-  are inconsistent (e.g. admin without `superadmin`, user with a role, extra
-  identities). No session or cookie is issued in either case.
+#### Demo identities and session lifetime
+
+The identities come from the `demo_users_v1` seed (see "Demo users seed" above):
+
+| Handle  | Display name | Username (`github`) | `provider_user_id` | Role         |
+| ------- | ------------ | ------------------- | ------------------ | ------------ |
+| `admin` | Demo Admin   | `demo-admin`        | `demo-admin`       | `superadmin` |
+| `user`  | Demo User    | `demo-user`         | `demo-user`        | none         |
+
+Login resolves these exact identities and never creates users, identities or
+roles. Demo sessions last **8 hours** (database `expires_at` and session/CSRF
+cookie `Max-Age` 28800); OAuth sessions keep `SESSION_TTL_SECONDS`.
+
+#### Enable (development/test only)
+
+Prerequisites: migrations applied (`make migrate`) and the demo seed applied with
+`make seed` (it runs `demo_users_v1` only in `development`/`test`; elsewhere it
+skips the seed without recording it). The stack must be running on loopback (the
+default, see "Published ports").
+
+```bash
+# Recreate ONLY the api container; the variable is passed to the api service only.
+TEST_AUTH_ENABLED=true docker compose up -d --no-deps api
+```
+
+`.env` is not edited. Compose interpolates `${TEST_AUTH_ENABLED:-false}` from the
+shell first and then from the project `.env`, so a shell value overrides `.env`;
+if your own `.env` already sets the variable, that value applies whenever the
+shell variable is unset (check the result with the verification step below).
+Verify:
+
+```bash
+curl -s http://127.0.0.1:8000/api/auth/config   # {"test_auth_enabled":true}
+curl -i -X POST http://127.0.0.1:8000/api/test-auth/login \
+  -H 'Content-Type: application/json' -d '{"handle":"admin"}'   # 204 + cookies
+```
+
+Replace `8000` with `API_PORT` if you changed it. The landing page at
+`http://localhost:5173` then shows the "Development login" section.
+
+#### Disable
+
+```bash
+env -u TEST_AUTH_ENABLED docker compose up -d --no-deps api
+```
+
+Confirm `GET /api/auth/config` returns `{"test_auth_enabled":false}`, the login
+endpoint returns `404` and the landing page no longer shows the section. If it is
+still enabled, `TEST_AUTH_ENABLED` is set to `true` in `.env`. Existing demo
+sessions then return `401`; they are not deleted (see the limitations below).
+
+**Warnings**
+
+- Never enable test authentication in production or staging: the API, worker and
+  scheduler refuse to start with `TEST_AUTH_ENABLED=true` outside
+  `development`/`test`.
+- Never publish the ports beyond loopback while it is enabled (see "Published ports").
+- The `demo-admin` person is a `superadmin` in any database that contains the
+  seed. Never copy or restore a development database into production without
+  first removing the `demo_users_v1` data.
+
+#### Security controls
+
+| Control | What it prevents | Where enforced |
+| ------- | ---------------- | -------------- |
+| Environment allow-list (`development`/`test`) and startup validator | Enabling test authentication in production, staging or an unknown environment | `Settings` (`backend/app/config.py`); shared by API, worker, scheduler and CLIs |
+| Router not mounted when inactive | Exposing the login route (and its OpenAPI entry) when disabled | `create_app` (`backend/app/main.py`) |
+| Request-time gate | A mounted router or overridden settings accepting logins while inactive (`404`) | `require_test_auth_enabled` (`backend/app/api/test_auth.py`) |
+| Exact identity match | Logging in as, or granting a role to, an unrelated person (`404` missing, `409` inconsistent) | `backend/app/services/test_auth.py`, `backend/app/seeds/demo_users.py` |
+| Demo-session gate | Existing demo sessions working while the gate is inactive (`401`, fail closed on inconsistent identities) | `get_current_session` (`backend/app/auth/dependencies.py`) |
+| 8-hour TTL and cap | Long-lived privileged demo sessions, including those issued with an earlier longer TTL | `backend/app/auth/demo.py`, `get_current_session` |
+| Loopback port binding | Reaching the demo login from the LAN | `docker-compose.yml` (`API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS`) |
+| `Content-Type: application/json` (`415`) and `Sec-Fetch-Site` (`403`) | Browser cross-site (login-CSRF) requests starting a demo session | `backend/app/api/test_auth.py`, `backend/app/auth/request_guards.py` |
+| Vite `server.cors: false` | Other localhost origins getting CORS preflights approved by the dev server | `frontend/vite.config.ts` |
+| Fixed error messages, no input echo | Leaking submitted values or secrets (such as `DATABASE_URL`) in errors | `parse_login_body`, `Settings` (`hide_input_in_errors`), `DevLoginPanel.vue` |
+| OpenAPI absent when disabled | Advertising the login endpoint when it does not exist | Router mounting (above) |
+
+#### Login request details
+
+- **Request:** JSON `{"handle": "admin"}` or `{"handle": "user"}` only. Success
+  returns `204 No Content` with the normal session and CSRF cookies (same flags as
+  OAuth).
+- **Header checks (hardening C):** `Content-Type` must be `application/json`
+  (case-insensitive; the only accepted parameter is a single `charset=utf-8`,
+  optionally quoted); anything else (missing, empty, `text/plain`, form types,
+  `multipart/form-data`, `+json` types, several values, other charsets, unknown or
+  repeated parameters) gets `415`. A `Sec-Fetch-Site` header other than
+  `same-origin` or `none` (for example `cross-site`, `same-site`, empty, unknown)
+  gets `403`. Clients that do not send `Sec-Fetch-Site` (curl, CI, test clients) are
+  allowed. Precedence: gate `404`, then `403`, then `415`, then body `422`. A
+  rejected request never reaches body parsing, identity lookup or session creation
+  and sets no cookie. `422` bodies never echo submitted values.
+- **Errors:** `404` if the gate is inactive or the demo seed has not been run;
+  `409` if the demo identities are inconsistent (for example admin without
+  `superadmin`, user with a role, extra identities). No session or cookie is issued.
+- **OpenAPI:** while enabled, `/docs` documents the request body and the `204`,
+  `403`, `404`, `409`, `415` and `422` responses. The request body is inline, not a
+  named component.
 - `GET /api/auth/config` is always available and returns only
   `{"test_auth_enabled": true|false}` (true only if enabled and allowed).
-- **Demo session authorization:** the same gate (`Settings.is_test_auth_active`:
-  flag on **and** environment `development`/`test`) also governs existing demo
-  sessions. A session whose person has the exact `github` identity
-  `demo-admin`/`demo-user` is answered `401` (identical to an anonymous request)
-  whenever the gate is inactive, e.g. after setting `TEST_AUTH_ENABLED=false` and
-  recreating the API. The rejection performs no writes: cookies are not cleared
-  and no session row is deleted (so logout with a demo session also returns `401`
-  while the gate is closed). Real GitHub OAuth sessions are never affected.
-- **Lifetime:** new demo sessions last **8 hours** (session and CSRF cookie
-  `Max-Age` 28800); OAuth sessions keep `SESSION_TTL_SECONDS`. Demo sessions
-  issued earlier with the old 14-day TTL are capped at 8 hours from the row's
-  `created_at` (database clock; `expires_at` is application clock) without
-  modifying rows. With the gate active, a demo session is also re-verified
-  against the exact seed rules and rejected (`401`) if inconsistent.
-- **Limitation:** sessions rejected only because the gate was inactive are not
-  revoked. If the gate is reopened they work again until they expire or exceed
-  the 8-hour cap. Rejections log one fixed `WARNING` on `app.auth`
-  (`demo_session_rejected reason=...`) with no identifiers.
 
-- **Development login UI (M1-13c):** the landing page shows a "Development login"
-  section (Demo Admin / Demo User) only when `GET /api/auth/config` returns exactly
-  `{"test_auth_enabled": true}` and the visitor is not signed in. "Sign in with
-  GitHub" remains the primary option. There is no frontend flag: the backend is
-  the sole source of truth, and any config failure or malformed response hides
-  the section silently. Prerequisites: demo seed applied, `TEST_AUTH_ENABLED=true`
-  on the api container, `development`/`test` environment. Failures show a fixed
-  message in the section (404 seed missing, 409 inconsistent demo accounts,
-  403/415/422 rejected, otherwise "could not sign in"); the user stays signed
-  out. After success the user stays on `/` with the session refreshed.
-Compose passes `TEST_AUTH_ENABLED` (default `false`) to the `api` service only.
-Shell variables override `.env`. Enabling it requires recreating the api container
-(maintainer-run), e.g. `TEST_AUTH_ENABLED=true docker compose up -d api`. Never
-enable it in production. Keep the API and frontend ports on loopback (the default,
-see "Published ports") while it is enabled.
+#### Demo session authorization
 
-Edition status is a temporal value computed from the edition's dates against the
-current UTC date (`upcoming`/`active`/`finished`); it is not stored or set
-manually.
+The same gate (`Settings.is_test_auth_active`: flag on **and** environment
+`development`/`test`) governs existing demo sessions. A session whose person has
+the exact `github` identity `demo-admin`/`demo-user` is answered `401` (identical
+to an anonymous request) whenever the gate is inactive, for example after
+disabling the flag and recreating the API. The rejection performs no writes:
+cookies are not cleared and no session row is deleted, so logout with a demo
+session also returns `401` while the gate is closed. Real GitHub OAuth sessions are
+never affected. With the gate active, a demo session is capped at 8 hours from the
+row's `created_at` (database clock; `expires_at` uses the application clock),
+which also covers sessions issued earlier with the full session TTL (default 14 days), without modifying
+rows, and is re-verified against the exact seed rules (`401` if inconsistent).
+Rejections log one fixed `WARNING` on `app.auth`
+(`demo_session_rejected reason=...`) with no identifiers.
+
+#### Vite CORS disabled
+
+`server.cors: false` in `frontend/vite.config.ts`. The app is same-origin through
+the `/api` proxy, so pages or tools on other origins (other `localhost` ports,
+Storybook, other local apps) can no longer get a CORS preflight approved by the dev
+server. HMR, host binding, `allowedHosts` and the proxy are unchanged. Cross-origin
+development tools must go through the proxy or use an explicit local `server.cors`
+override. The change takes effect when the dev server restarts (Vite restarts itself
+when `vite.config.ts` changes; otherwise restart the `frontend` container).
+
+#### Development login UI
+
+The landing page shows a "Development login" section (Demo Admin / Demo User) only
+when `GET /api/auth/config` returns exactly `{"test_auth_enabled": true}` and the
+visitor is not signed in. "Sign in with GitHub" remains the primary option. There is
+no frontend flag: the backend is the sole source of truth, and any configuration
+failure or malformed response hides the section silently. Only the two predefined
+handles can be sent, and a second click is ignored while a login is pending.
+Failures show a fixed message in the section (`404` seed missing, `409`
+inconsistent demo accounts, `403`/`415`/`422` rejected, otherwise "could not sign
+in") and the user stays signed out. After success the user stays on `/` with the
+session refreshed; sign out uses the normal logout.
+
+#### Limitations
+
+- Loopback binding limits network reachability only. It does not stop a browser
+  on the same machine from sending requests to `localhost`. Vite still proxies
+  requests to an API that has no CORS/Origin check; browsers that send
+  `Sec-Fetch-Site` are stopped by the header checks, and the JSON `Content-Type`
+  requirement plus the disabled Vite CORS cover older browsers that do not send it
+  (for example Safari before 16.4, Firefox before 90). Non-browser local processes
+  (curl, scripts) can log in while the flag is on, and same-origin scripts (XSS)
+  are out of scope. A possible follow-up, not implemented, is an API-side `Origin`
+  check.
+- Sessions rejected only because the gate was inactive are not revoked: if the gate
+  is reopened they work again until they expire or exceed the 8-hour cap. There is
+  no automatic cleanup of demo sessions.
+- The demo seed runs once; deleted demo users are not recreated (add a new
+  versioned seed id to regenerate).
+- `Settings` is shared, so a disallowed `TEST_AUTH_ENABLED` also stops the worker
+  and scheduler from starting.
+
+#### Manual vs automated verification
+
+Which parts of M1-13 were accepted manually by the maintainer and which are covered
+only by automated tests is recorded in
+[docs/milestone-1.md](docs/milestone-1.md#m1-13--add-seeddemo-data-and-test-authentication-support).
 
 ### Deleting programs and editions
 

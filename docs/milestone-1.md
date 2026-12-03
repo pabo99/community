@@ -442,7 +442,7 @@ Introduce APScheduler only as a producer of jobs, not as the executor of long-ru
 - Deduplication is guaranteed only while job rows are retained; dedup rows accumulate with no retention policy.
 - Scheduler settings are shared with the API `Settings`.
 - The advisory lock protects only integration-test sessions.
-- The worker CLI still echoes pydantic validation messages.
+- The worker CLI still echoes pydantic validation messages (deferred to M1-16).
 
 ---
 
@@ -459,15 +459,89 @@ Make local UI/product development possible without real external credentials.
 
 **Dependencies:** M1-07, M1-08.
 
-**Status: IN PROGRESS (M1-13 is NOT complete).**
+**Status: COMPLETED** (M1-13a, b, c and d implemented; security hardening added after the maintainer's manual acceptance; manual acceptance recorded below, distinguished from automated verification).
 
-- 13a (environment-restricted demo users seed `demo_users_v1`): implemented.
-- 13b (environment-restricted backend test authentication: `POST /api/test-auth/login`, `GET /api/auth/config`, `TEST_AUTH_ENABLED` on the Compose `api` service): implemented.
-- Hardening A (demo-session gating: demo sessions rejected with 401 while test auth is inactive, 8-hour demo TTL): implemented and manually accepted. Compose API/frontend ports bind to loopback by default (implemented, accepted).
-- Hardening C (test-login CSRF: `Content-Type: application/json` required, `Sec-Fetch-Site` validation): implemented; manual acceptance pending.
-- Vite CORS hardening (`server.cors: false` in `frontend/vite.config.ts`, with regression tests): implemented; manual acceptance pending. M1-13c and M1-13d remain pending, so M1-13 is NOT complete.
-- 13c (development login UI): implemented; manual acceptance pending.
-- 13d (docs/acceptance): pending. M1-13 is NOT complete.
+**Implementation (final, reconciled with the original plan)**
+
+- **13a, demo users seed (`demo_users_v1`).** Creates two synthetic people, `Demo Admin` (`demo-admin`, platform role `superadmin`) and `Demo User` (`demo-user`, no roles). Runs only when `ENVIRONMENT` is `development` or `test` (`Settings.is_demo_data_allowed`); elsewhere the seed CLI prints a fixed message and skips it without recording it, and the seed itself refuses to write. The identities use provider `github` with the non-numeric `provider_user_id` values `demo-admin` / `demo-user`, because a dedicated provider would need a schema change (the provider CHECK allows only `github`, `omegaup` and `discord`). Real GitHub ids are numeric, so they cannot collide. Insert-only: an existing row is adopted only on an exact match; any other state raises a conflict error before anything is written.
+- **13b, backend test authentication.** `TEST_AUTH_ENABLED` defaults to `false` and is allowed only in `development` and `test`; a startup validator fails the API, worker and scheduler otherwise. The router is not mounted unless the gate is active, and every request re-checks it. `POST /api/test-auth/login` takes `{"handle": "admin" | "user"}` and returns `204` with session and CSRF cookies. It returns `404` when the demo identities are missing and `409` when they are inconsistent. `GET /api/auth/config` exposes only `test_auth_enabled`. Compose passes `TEST_AUTH_ENABLED` to the `api` service only.
+- **13c, development login UI.** The landing page shows a "Development login" section with two predefined buttons (`Demo Admin`, `Demo User`) only when `GET /api/auth/config` returns exactly `{"test_auth_enabled": true}` and the visitor is anonymous. The backend is the sole source of truth (no Vite flag); configuration failures and malformed responses hide the section (fail closed). Duplicate submissions are ignored while a login is pending. Errors use fixed English messages. "Sign in with GitHub" remains the primary option, and the existing auth store, session refresh and route guards are reused.
+
+**Security hardening added during M1-13 (after the maintainer's manual acceptance of 13a/13b)**
+
+| Increment | Change | Risk addressed |
+| --- | --- | --- |
+| A | Central gate `Settings.is_test_auth_active`. While it is inactive, a session whose person has the exact `github` identity `demo-admin`/`demo-user` gets `401`, detected in the existing session query and failing closed for inconsistent identities. Demo sessions are capped at 8 hours from `created_at` (this also covers sessions issued with the earlier longer TTL, without modifying rows); new demo sessions get an 8-hour `expires_at` and cookie `Max-Age` (28800). No automatic deletion or cookie clearing; logout returns `401` while the gate is closed. | A privileged demo session surviving after test authentication was turned off, and long-lived privileged demo sessions. |
+| B | Compose publishes the API and frontend on `127.0.0.1` by default; `API_BIND_ADDRESS` / `FRONTEND_BIND_ADDRESS` are an explicit opt-in, with a warning about non-loopback exposure while test authentication is enabled. | Reachability of the privileged demo login from the LAN. |
+| C | Login-CSRF guards on `POST /api/test-auth/login`: `Content-Type` must be `application/json` (`415`); a present `Sec-Fetch-Site` other than `same-origin`/`none` gets `403`; an absent header is allowed (CLI/test clients). Precedence: gate `404`, `403`, `415`, `422`. | A cross-site page making a browser start a demo-admin session. |
+| D | `server.cors: false` in `frontend/vite.config.ts`. | Vite's default CORS would approve preflights from other localhost origins and ports. |
+| E | The login endpoint's OpenAPI documentation is restored (request body inline from the Pydantic model; responses `204`, `403`, `404`, `409`, `415`, `422`; absent when test authentication is disabled). `Settings` validation errors no longer echo input values (`hide_input_in_errors`). The Compose-configuration tests run inside `make test-backend` with `docker-compose.yml` and `.env.example` mounted read-only (zero skipped). | A missing API contract after the header guards, secrets such as `DATABASE_URL` leaking through validation errors, and Compose tests silently skipped. |
+
+**Deviations from the original four-increment plan**
+
+- Hardening increments (A, B, C, D, E) were added after the maintainer's manual acceptance of 13a/13b and before 13c.
+- Provider decision: provider `github` with non-numeric ids instead of a dedicated provider, to avoid a migration.
+- `409` for inconsistent demo identities is part of the documented contract (not in the original plan).
+- No migration and no new dependency were introduced.
+- The OpenAPI request body is inline rather than a named component schema.
+
+**Commits (subjects, in order)**
+
+- `feat(seed): add environment-restricted demo users`
+- `feat(auth): add environment-restricted test authentication`
+- `fix(compose): bind development ports to loopback by default`
+- `test(compose): include environment example in backend test suite`
+- `fix(auth): reject demo sessions when test auth is inactive`
+- `fix(auth): require JSON content type on test login`
+- `fix(frontend): disable cross-origin access to Vite dev server`
+- `fix(auth): restore test login OpenAPI documentation`
+- `feat(auth): add development login UI`
+- `docs(auth): record M1-13 acceptance and development login workflow`
+
+**Acceptance evidence**
+
+*Manual (performed by the maintainer, as reported):*
+
+- 13a/13b: all positive and negative authentication tests passed.
+- Hardening A: existing demo sessions return `401` when test authentication is disabled and the rejection events are logged; the same sessions work again when the gate is reopened; admin/user authorization boundaries remain intact; new demo sessions have an 8-hour TTL, verified directly in PostgreSQL; existing session rows keep their original expiration timestamps; old and new demo sessions return `401` after disabling the flag; real GitHub authentication and administrative access remain functional.
+- Loopback bindings (B): the API and frontend bind to `127.0.0.1` without overrides; direct API requests and requests through the Vite proxy work; the frontend loads; test authentication stays disabled by default; PostgreSQL and the worker remain running.
+- Hardening C (login-CSRF guards): the API image was rebuilt successfully; the API and frontend ports are bound to `127.0.0.1`; all 14 HTTP status checks passed across direct API access and the Vite proxy; all 8 cookie-issuance checks passed. Valid same-origin requests issued two cookies (session and CSRF); rejected same-site, cross-site and missing-`Content-Type` requests issued zero cookies. After disabling the flag, both ports returned `test_auth_enabled=false` and HTTP `404` for the test login.
+- Vite CORS (`server.cors: false`): the development server restarted automatically after the configuration change. Preflight requests against ports 8000 and 5173 returned HTTP `405` without any `Access-Control-Allow-*` headers, and normal API requests through the Vite proxy remained functional. HMR events were observed in the logs; visual HMR behavior was not independently tested.
+- 13c UI (desktop only): visually correct; Demo Admin reaches Administration and Programs; Demo User authenticates without admin privileges; direct navigation to `/admin` redirects Demo User to the landing page; sign out works for both; disabling test authentication removes the panel; real GitHub OAuth remains functional.
+
+*Accepted on automated evidence (manual acceptance explicitly waived):*
+
+- Restored OpenAPI documentation of the test login: accepted based on the automated regression tests (`backend/tests/test_test_auth_openapi.py`) and direct schema generation. Additional manual acceptance against the running development stack was explicitly waived by the maintainer.
+
+*Automated only (NOT manually exercised):*
+
+- The effective 8-hour expiration of legacy demo sessions.
+- Duplicate-submission prevention, UI error handling and configuration-failure behavior of the development login UI.
+- No mobile/responsive manual check was reported (desktop only).
+
+*Automated verification run for the closing documentation increment (M1-13d):*
+
+- Backend suite (`make test-backend`, isolated test database, `docker-compose.yml` and `.env.example` mounted read-only): 863 passed, 0 skipped.
+- Backend static checks: `ruff check` and `ruff format --check` clean (160 files formatted); `mypy` no issues in 159 source files.
+- Frontend (host): 81 tests passed in 9 files, 0 skipped; `type-check`, `lint` and `format:check` clean; production build succeeds.
+- `docker compose config -q` succeeds for the default and the `scheduler` profile.
+
+**Known limitations / not validated**
+
+- The `demo-admin` person holds the `superadmin` role in any database that contains the seed. Never restore a development database dump into production without first removing the `demo_users_v1` data.
+- The seed is once-only: deleted demo users are not recreated. Regeneration needs a new seed id (for example `demo_users_v2`).
+- Demo sessions rejected only because the gate was closed are not revoked. They work again if the gate is reopened within their effective 8-hour lifetime; there is no automatic cleanup.
+- While the gate is closed, logout with a demo session returns `401` (the session is not deleted and the cookie is not cleared).
+- The 8-hour cap compares `created_at` (database clock) with the application clock, while `expires_at` is set from the application clock.
+- An absent `Sec-Fetch-Site` header is allowed by design (non-browser clients and very old browsers). Before Vite CORS was disabled, such browsers could have used a cross-port JSON login; with CORS off the dev server no longer approves their preflight.
+- Non-browser local processes can reach the loopback ports and use the login while it is enabled. Same-origin XSS is out of scope.
+- Loopback binding removes LAN exposure but not browser-mediated localhost risk.
+- Cross-origin development tools (Storybook, other local apps) can no longer call the Vite dev server through CORS; they must use the proxy or an explicit local `server.cors` override.
+- `Settings` is shared, so an invalid or disallowed `TEST_AUTH_ENABLED` combination also stops the worker and scheduler from starting.
+- The worker CLI still prints pydantic validation messages (field location and message text, not input values). Hardening this is deferred to M1-16 (structured logging).
+- Not manually exercised: the legacy-session 8-hour cap, the UI error and duplicate-submission paths, and visual HMR behavior after the Vite CORS change (HMR events were seen in the logs only). The OpenAPI documentation relies on automated tests and direct schema generation; additional manual acceptance was waived.
+- Unrelated inconsistencies in this document (missing status lines for the earlier issues, and a stale "No DELETE" note in M1-09) are out of scope for M1-13 and deferred to M1-17.
+- The safe enable/disable procedure and the control reference are in the README, "Test authentication (development/test only)".
 
 ---
 
