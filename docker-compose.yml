@@ -26,6 +26,9 @@ services:
       - .env
     environment:
       ENVIRONMENT: ${ENVIRONMENT:-development}
+      # Development/test only; shell variables override .env. Recreate the api
+      # container to change it. Startup fails in any other environment.
+      TEST_AUTH_ENABLED: ${TEST_AUTH_ENABLED:-false}
     # Development hot reload: uvicorn watches the bind-mounted source. The
     # image installs its virtualenv at /opt/venv (outside /app), so mounting
     # ./backend over /app does not shadow installed dependencies.

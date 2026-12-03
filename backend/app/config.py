@@ -16,6 +16,8 @@ from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _MAX_WORKER_ID_LENGTH: Final = 128
+# Single source of truth for environments that may hold synthetic demo data and
+# expose test authentication. Positive allow-list: anything else is denied.
 _DEMO_DATA_ENVIRONMENTS: Final = frozenset({"development", "test"})
 _LOG_LEVELS: Final = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
@@ -39,6 +41,9 @@ class Settings(BaseSettings):
         env_prefix="",
         case_sensitive=False,
         extra="ignore",
+        # Validation errors must never echo input values (they can carry
+        # DATABASE_URL credentials).
+        hide_input_in_errors=True,
     )
 
     environment: str = "development"
@@ -79,6 +84,19 @@ class Settings(BaseSettings):
     # superadmin role via `make bootstrap-admins`. Never usernames. Optional:
     # empty means the bootstrap command grants nothing.
     superadmin_github_ids: str = ""
+
+    # --- Test authentication (M1-13b) ----------------------------------------
+    # Development/test only. Shared Settings: enabling it in any other
+    # environment fails startup of the API, worker, scheduler and CLIs.
+    test_auth_enabled: bool = False
+
+    @model_validator(mode="after")
+    def _validate_test_auth_environment(self) -> Settings:
+        if self.test_auth_enabled and not self.is_test_auth_allowed:
+            raise ValueError(
+                "TEST_AUTH_ENABLED is only allowed when ENVIRONMENT is development or test"
+            )
+        return self
 
     # --- Worker (M1-11c) -----------------------------------------------------
     # Settings are shared with the API, so an invalid WORKER_* value also fails
@@ -164,6 +182,14 @@ class Settings(BaseSettings):
         variable to override it.
         """
         return self.environment.lower() in _DEMO_DATA_ENVIRONMENTS
+
+    @property
+    def is_test_auth_allowed(self) -> bool:
+        """Test authentication may only exist in development and test.
+
+        Shares the allow-list with ``is_demo_data_allowed``.
+        """
+        return self.is_demo_data_allowed
 
     @property
     def docs_enabled(self) -> bool:

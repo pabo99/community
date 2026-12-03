@@ -86,7 +86,5 @@ def test_demo_data_not_allowed_elsewhere(environment: str) -> None:
     assert not Settings(database_url=_DUMMY_DB_URL, environment=environment).is_demo_data_allowed
 
 
-def test_settings_have_no_test_auth_field_yet() -> None:
-    # M1-13a seeds demo users only; the test-auth capability arrives in M1-13b.
-    assert not any("test_auth" in name for name in Settings.model_fields)
+def test_settings_property_is_not_an_env_field() -> None:
     assert "is_demo_data_allowed" not in Settings.model_fields  # property, no env var

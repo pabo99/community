@@ -27,11 +27,20 @@ from app.config import Settings, get_settings
 from app.db.session import get_db
 from app.integrations.github.oauth import GitHubOAuthClient, GitHubOAuthError
 from app.models.session import UserSession
+from app.schemas.auth import AuthConfigResponse
 from app.services.auth import AuthService
 
 logger = logging.getLogger("app.auth")
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+
+
+@router.get("/config", response_model=AuthConfigResponse)
+def auth_config(settings: Settings = Depends(get_settings)) -> AuthConfigResponse:
+    """Public capability flag; true only when test auth is enabled and allowed."""
+    return AuthConfigResponse(
+        test_auth_enabled=settings.test_auth_enabled and settings.is_test_auth_allowed
+    )
 
 
 def get_github_oauth_client(

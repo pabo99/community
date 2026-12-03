@@ -186,10 +186,36 @@ recorded. It never grants a role to an unrelated person. Like every seed it runs
 once (tracked in `seed_executions`) and never deletes data; to regenerate demo
 data, add a new versioned seed id (for example `demo_users_v2`).
 
-Seeding does **not** enable any login mechanism: it creates no sessions and no
-test-authentication setting exists yet. Real superadmins still come from
+Seeding does **not** enable any login mechanism: it creates no sessions and does
+not turn on test authentication (below). Real superadmins still come from
 `SUPERADMIN_GITHUB_IDS` and `bootstrap-admins` (numeric GitHub ids, which never
 match the demo ids).
+
+### Test authentication (development/test only)
+
+`TEST_AUTH_ENABLED` (default `false`) enables `POST /api/test-auth/login`, which
+logs in as the seeded demo users without GitHub. It is allowed **only** when
+`ENVIRONMENT` is exactly `development` or `test` (same allow-list as the demo
+seed).
+
+- **Startup failure:** `Settings` is shared, so with `TEST_AUTH_ENABLED=true` in any
+  other environment the API, worker, scheduler and CLIs all refuse to start.
+- **Not mounted when disabled:** the route does not exist (404, absent from
+  OpenAPI). When mounted, every request re-checks the flag and environment (404).
+- **Request:** JSON `{"handle": "admin"}` or `{"handle": "user"}` only (anything
+  else is 422). It resolves the exact `demo-admin` / `demo-user` identities from
+  `demo_users_v1`; it never creates users, identities or roles. Success returns
+  `204 No Content` with the normal session and CSRF cookies (same flags as OAuth).
+- **Errors:** `404` if the demo seed has not been run; `409` if the demo identities
+  are inconsistent (e.g. admin without `superadmin`, user with a role, extra
+  identities). No session or cookie is issued in either case.
+- `GET /api/auth/config` is always available and returns only
+  `{"test_auth_enabled": true|false}` (true only if enabled and allowed).
+
+Compose passes `TEST_AUTH_ENABLED` (default `false`) to the `api` service only.
+Shell variables override `.env`. Enabling it requires recreating the api container
+(maintainer-run), e.g. `TEST_AUTH_ENABLED=true docker compose up -d api`. Never
+enable it in production.
 
 Edition status is a temporal value computed from the edition's dates against the
 current UTC date (`upcoming`/`active`/`finished`); it is not stored or set

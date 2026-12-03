@@ -86,7 +86,12 @@ DEMO_USER: Final = DemoUser("demo-user", "Demo User", superadmin=False)
 DEMO_USERS: Final = (DEMO_ADMIN, DEMO_USER)
 
 
-def _is_exact_match(session: Session, demo: DemoUser, identity: ExternalIdentity) -> bool:
+def demo_user_for_handle(handle: str) -> DemoUser:
+    """Return the fixed demo user for ``"admin"`` or ``"user"``."""
+    return {"admin": DEMO_ADMIN, "user": DEMO_USER}[handle]
+
+
+def is_exact_demo_match(session: Session, demo: DemoUser, identity: ExternalIdentity) -> bool:
     """True only if ``identity`` is exactly the expected demo identity."""
     if (
         identity.provider != PROVIDER_GITHUB
@@ -117,7 +122,7 @@ def seed_demo_users(session: Session) -> None:
     for demo in DEMO_USERS:
         found = identities.get_by_provider_identifier(PROVIDER_GITHUB, demo.handle)
         if found is not None:
-            if not _is_exact_match(session, demo, found):
+            if not is_exact_demo_match(session, demo, found):
                 raise DemoSeedConflictError
             existing[demo.handle] = found
             continue

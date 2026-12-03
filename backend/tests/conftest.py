@@ -47,5 +47,6 @@ def _reenable_worker_loggers() -> None:
         "app.scheduler.runner",
         "app.cli.scheduler",
         "app.scheduler.test",
+        "app.auth.test_auth",
     ):
         logging.getLogger(name).disabled = False

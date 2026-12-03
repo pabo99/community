@@ -110,6 +110,19 @@ class AuthService:
             self._session.rollback()
             raise
 
+    def login_existing_person(self, person: Person) -> IssuedSession:
+        """Issue a session for an already-resolved Person (no identity changes).
+
+        Uses the same session creation as the GitHub login. Commits once.
+        """
+        try:
+            issued = self._create_session(person)
+            self._session.commit()
+            return issued
+        except Exception:
+            self._session.rollback()
+            raise
+
     def _resolve_github_person(self, github_user: GitHubUser) -> Person:
         existing = self._identities.get_by_provider_identifier(PROVIDER_GITHUB, github_user.id)
         if existing is not None:

@@ -114,6 +114,10 @@ Use server-side sessions with secure cookies rather than storing application JWT
 
 Cookies should use appropriate `HttpOnly`, `Secure`, and `SameSite` settings in production. Mutable operations require appropriate CSRF protection.
 
+### Test authentication (development/test only)
+
+`TEST_AUTH_ENABLED` (default false) enables `POST /api/test-auth/login` for the two synthetic users seeded by `demo_users_v1` (handles `admin` and `user`). It is allowed only when `ENVIRONMENT` is `development` or `test`. Because `Settings` is shared, enabling it elsewhere fails startup of the API, worker, scheduler and CLIs. When disabled the router is not mounted; when mounted, each request re-checks the flag and environment. Login only resolves the exact seeded identities (never creating users or roles), reuses the normal session service and cookie helpers, and returns 204 with the session and CSRF cookies. `GET /api/auth/config` always exists and exposes only `{"test_auth_enabled": bool}`.
+
 ### Authorization
 
 Authentication answers "who are you?"; application data answers "what may you do?".
