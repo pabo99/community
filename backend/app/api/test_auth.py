@@ -21,7 +21,7 @@ from app.auth.demo import TEST_AUTH_SESSION_TTL_SECONDS
 from app.auth.request_guards import is_allowed_fetch_site, is_json_content_type
 from app.config import Settings, get_settings
 from app.db.session import get_db
-from app.schemas.auth import TestAuthLoginRequest
+from app.schemas.auth import ErrorDetail, TestAuthLoginRequest
 from app.services.auth import AuthService
 from app.services.test_auth import (
     DemoIdentityInconsistentError,
@@ -100,6 +100,26 @@ router = APIRouter(
     "/login",
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    summary="Start a demo session (test authentication only)",
+    responses={
+        204: {"description": "Session started; session and CSRF cookies are set."},
+        403: {"model": ErrorDetail, "description": "Cross-site request rejected."},
+        404: {
+            "model": ErrorDetail,
+            "description": "Test authentication is inactive, or demo identities are not seeded.",
+        },
+        409: {"model": ErrorDetail, "description": "Demo identities are inconsistent."},
+        415: {
+            "model": ErrorDetail,
+            "description": "Content-Type must be application/json.",
+        },
+        422: {
+            "description": "Request body is missing, malformed, or invalid.",
+            "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}
+            },
+        },
+    },
     openapi_extra={
         "requestBody": {
             "required": True,

@@ -21,3 +21,9 @@ class TestAuthLoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     handle: Literal["admin", "user"]
+
+
+class ErrorDetail(BaseModel):
+    """Documentation-only shape of ``HTTPException`` error bodies (``{"detail": "..."}``)."""
+
+    detail: str
