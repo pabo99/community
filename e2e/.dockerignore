@@ -1,0 +1,7 @@
+# Never send local installs or generated artifacts to the build context.
+node_modules
+test-results
+playwright-report
+blob-report
+.auth
+*.log

@@ -1,0 +1,22 @@
+{
+  "name": "community-e2e",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Critical end-to-end suite for the Community platform (Playwright, runs in a pinned Docker image).",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "playwright test",
+    "test:list": "playwright test --list",
+    "typecheck": "tsc --noEmit",
+    "check:versions": "node scripts/check-versions.mjs --installed",
+    "test:scripts": "node --test scripts/"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/node": "26.6.4",
+    "typescript": "5.9.3"
+  }
+}

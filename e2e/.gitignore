@@ -1,0 +1,4 @@
+# Session state written by the E2E harness (M1-14c): contains demo session
+# cookies. Never commit it. (Dependencies and reports are already ignored by the
+# repository root .gitignore.)
+.auth/
