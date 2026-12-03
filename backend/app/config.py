@@ -192,6 +192,15 @@ class Settings(BaseSettings):
         return self.is_demo_data_allowed
 
     @property
+    def is_test_auth_active(self) -> bool:
+        """The single test-authentication gate: enabled AND environment allowed.
+
+        Used for mounting the router, ``GET /api/auth/config``, the request-time
+        check on the test-auth router and demo session authorization.
+        """
+        return self.test_auth_enabled and self.is_test_auth_allowed
+
+    @property
     def docs_enabled(self) -> bool:
         """OpenAPI docs are served outside production."""
         return self.environment.lower() != "production"

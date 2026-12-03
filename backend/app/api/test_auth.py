@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
 
 from app.auth.cookies import set_csrf_cookie, set_session_cookie
+from app.auth.demo import TEST_AUTH_SESSION_TTL_SECONDS
 from app.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.auth import TestAuthLoginRequest
@@ -29,7 +30,7 @@ logger = logging.getLogger("app.auth.test_auth")
 
 def require_test_auth_enabled(settings: Settings = Depends(get_settings)) -> None:
     """Request-time enforcement: 404 unless enabled AND in an allowed environment."""
-    if not (settings.test_auth_enabled and settings.is_test_auth_allowed):
+    if not settings.is_test_auth_active:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
 
@@ -64,9 +65,11 @@ def test_login(
             status_code=status.HTTP_409_CONFLICT,
             detail="Demo identities are inconsistent.",
         ) from None
-    issued = AuthService(db, settings).login_existing_person(person)
+    issued = AuthService(db, settings).login_existing_person(
+        person, ttl_seconds=TEST_AUTH_SESSION_TTL_SECONDS
+    )
     response = Response(status_code=status.HTTP_204_NO_CONTENT)
-    set_session_cookie(response, settings, issued.token)
-    set_csrf_cookie(response, settings, issued.csrf_token)
+    set_session_cookie(response, settings, issued.token, max_age=TEST_AUTH_SESSION_TTL_SECONDS)
+    set_csrf_cookie(response, settings, issued.csrf_token, max_age=TEST_AUTH_SESSION_TTL_SECONDS)
     logger.info("test_auth_login handle=%s", body.handle)
     return response

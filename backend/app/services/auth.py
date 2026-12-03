@@ -110,13 +110,17 @@ class AuthService:
             self._session.rollback()
             raise
 
-    def login_existing_person(self, person: Person) -> IssuedSession:
+    def login_existing_person(
+        self, person: Person, ttl_seconds: int | None = None
+    ) -> IssuedSession:
         """Issue a session for an already-resolved Person (no identity changes).
 
-        Uses the same session creation as the GitHub login. Commits once.
+        Uses the same session creation as the GitHub login. ``ttl_seconds``
+        overrides the configured session lifetime (test auth uses eight hours).
+        Commits once.
         """
         try:
-            issued = self._create_session(person)
+            issued = self._create_session(person, ttl_seconds)
             self._session.commit()
             return issued
         except Exception:
@@ -162,10 +166,11 @@ class AuthService:
         if not person.display_name and github_user.name:
             person.display_name = github_user.name
 
-    def _create_session(self, person: Person) -> IssuedSession:
+    def _create_session(self, person: Person, ttl_seconds: int | None = None) -> IssuedSession:
         token = generate_token()
         csrf_token = generate_token()
-        expires_at = datetime.now(UTC) + timedelta(seconds=self._settings.session_ttl_seconds)
+        ttl = self._settings.session_ttl_seconds if ttl_seconds is None else ttl_seconds
+        expires_at = datetime.now(UTC) + timedelta(seconds=ttl)
         self._sessions.create_session(
             token_hash=hash_token(token),
             person_id=person.id,

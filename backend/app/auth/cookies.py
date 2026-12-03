@@ -15,11 +15,13 @@ from app.config import Settings
 OAUTH_BINDING_COOKIE = "community_oauth_binding"
 
 
-def set_session_cookie(response: Response, settings: Settings, token: str) -> None:
+def set_session_cookie(
+    response: Response, settings: Settings, token: str, max_age: int | None = None
+) -> None:
     response.set_cookie(
         key=settings.session_cookie_name,
         value=token,
-        max_age=settings.session_ttl_seconds,
+        max_age=settings.session_ttl_seconds if max_age is None else max_age,
         httponly=True,
         secure=settings.cookie_secure,
         samesite="lax",
@@ -59,13 +61,15 @@ def clear_oauth_binding_cookie(response: Response, settings: Settings) -> None:
     )
 
 
-def set_csrf_cookie(response: Response, settings: Settings, csrf_token: str) -> None:
+def set_csrf_cookie(
+    response: Response, settings: Settings, csrf_token: str, max_age: int | None = None
+) -> None:
     # NOT HttpOnly: the SPA reads this value to echo it back in a request header
     # (double-submit CSRF). It is useless without the HttpOnly session cookie.
     response.set_cookie(
         key=settings.csrf_cookie_name,
         value=csrf_token,
-        max_age=settings.session_ttl_seconds,
+        max_age=settings.session_ttl_seconds if max_age is None else max_age,
         httponly=False,
         secure=settings.cookie_secure,
         samesite="lax",

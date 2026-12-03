@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(auth_router)
-    if settings.test_auth_enabled and settings.is_test_auth_allowed:
+    if settings.is_test_auth_active:
         app.include_router(test_auth_router)
     app.include_router(users_router)
     app.include_router(admin_router)

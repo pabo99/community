@@ -38,9 +38,7 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 @router.get("/config", response_model=AuthConfigResponse)
 def auth_config(settings: Settings = Depends(get_settings)) -> AuthConfigResponse:
     """Public capability flag; true only when test auth is enabled and allowed."""
-    return AuthConfigResponse(
-        test_auth_enabled=settings.test_auth_enabled and settings.is_test_auth_allowed
-    )
+    return AuthConfigResponse(test_auth_enabled=settings.is_test_auth_active)
 
 
 def get_github_oauth_client(

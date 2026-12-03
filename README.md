@@ -75,8 +75,9 @@ not published.
   reach the host, also through the Vite proxy.
 - This compose file is for development. Production uses its own deployment and
   reverse proxy, and `TEST_AUTH_ENABLED` cannot be enabled outside
-  development/test. Loopback binding does not replace session gating for demo
-  sessions, which is a separate upcoming change.
+  development/test. Loopback binding does not replace session gating: demo
+  sessions are additionally rejected by the API itself while test
+  authentication is inactive (see "Test authentication").
 
 ### Backend
 
@@ -233,6 +234,24 @@ seed).
   identities). No session or cookie is issued in either case.
 - `GET /api/auth/config` is always available and returns only
   `{"test_auth_enabled": true|false}` (true only if enabled and allowed).
+- **Demo session authorization:** the same gate (`Settings.is_test_auth_active`:
+  flag on **and** environment `development`/`test`) also governs existing demo
+  sessions. A session whose person has the exact `github` identity
+  `demo-admin`/`demo-user` is answered `401` (identical to an anonymous request)
+  whenever the gate is inactive, e.g. after setting `TEST_AUTH_ENABLED=false` and
+  recreating the API. The rejection performs no writes: cookies are not cleared
+  and no session row is deleted (so logout with a demo session also returns `401`
+  while the gate is closed). Real GitHub OAuth sessions are never affected.
+- **Lifetime:** new demo sessions last **8 hours** (session and CSRF cookie
+  `Max-Age` 28800); OAuth sessions keep `SESSION_TTL_SECONDS`. Demo sessions
+  issued earlier with the old 14-day TTL are capped at 8 hours from the row's
+  `created_at` (database clock; `expires_at` is application clock) without
+  modifying rows. With the gate active, a demo session is also re-verified
+  against the exact seed rules and rejected (`401`) if inconsistent.
+- **Limitation:** sessions rejected only because the gate was inactive are not
+  revoked. If the gate is reopened they work again until they expire or exceed
+  the 8-hour cap. Rejections log one fixed `WARNING` on `app.auth`
+  (`demo_session_rejected reason=...`) with no identifiers.
 
 Compose passes `TEST_AUTH_ENABLED` (default `false`) to the `api` service only.
 Shell variables override `.env`. Enabling it requires recreating the api container

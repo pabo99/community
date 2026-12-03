@@ -141,3 +141,64 @@ def test_request_time_enforcement(flag: bool, environment: str, caplog) -> None:
     assert resp.json() == {"detail": "Not Found"}
     assert not resp.headers.get_list("set-cookie")
     assert "test_auth_login" not in caplog.text
+
+
+# --- centralized gate: is_test_auth_active ---------------------------------
+
+_ENVIRONMENTS = ["development", "test", "production", "prod", "staging", "", "Development ", "TEST"]
+
+
+@pytest.mark.parametrize("environment", _ENVIRONMENTS)
+@pytest.mark.parametrize("flag", [True, False])
+def test_is_test_auth_active_truth_table(environment: str, flag: bool) -> None:
+    # model_copy skips validation, so not-allowed environments can carry the flag.
+    base = _settings("development", False)
+    s = base.model_copy(update={"environment": environment, "test_auth_enabled": flag})
+    allowed = environment.lower() in {"development", "test"}
+    assert s.is_test_auth_allowed is allowed
+    assert s.is_test_auth_active is (flag and s.is_test_auth_allowed)
+    assert s.is_test_auth_active is (flag and allowed)
+
+
+@pytest.mark.parametrize("environment", _ENVIRONMENTS)
+@pytest.mark.parametrize("flag", [True, False])
+def test_mount_config_and_request_check_share_the_gate(environment: str, flag: bool) -> None:
+    s = _settings("development", False).model_copy(
+        update={"environment": environment, "test_auth_enabled": flag}
+    )
+    active = s.is_test_auth_active
+    # Router mount.
+    app = create_app(s)
+    assert _mounted(app) is active
+    app.dependency_overrides[get_settings] = lambda: s
+    client = TestClient(app)
+    # GET /api/auth/config.
+    assert client.get("/api/auth/config").json() == {"test_auth_enabled": active}
+    # Request-time check (only observable when the router is mounted).
+    mounted = create_app(_settings("development", True))
+    mounted.dependency_overrides[get_settings] = lambda: s
+    resp = TestClient(mounted).post("/api/test-auth/login", json={"handle": "bad"})
+    assert (resp.status_code == 404) is (not active)
+
+
+def test_demo_ids_and_ttl_are_shared_not_duplicated() -> None:
+    import inspect
+
+    from app.api import test_auth as api_test_auth
+    from app.auth import demo, dependencies
+    from app.repositories import session as session_repo
+    from app.seeds.demo_users import DEMO_ADMIN, DEMO_USER
+    from app.services import auth as auth_service
+
+    assert demo.DEMO_PROVIDER_USER_IDS == {DEMO_ADMIN.handle, DEMO_USER.handle}
+    assert demo.DEMO_PROVIDER_USER_IDS == {"demo-admin", "demo-user"}
+    assert demo.TEST_AUTH_SESSION_TTL_SECONDS == 8 * 3600
+    assert vars(dependencies)["DEMO_PROVIDER_USER_IDS"] is demo.DEMO_PROVIDER_USER_IDS
+    assert vars(dependencies)["TEST_AUTH_SESSION_TTL_SECONDS"] is demo.TEST_AUTH_SESSION_TTL_SECONDS
+    assert (
+        vars(api_test_auth)["TEST_AUTH_SESSION_TTL_SECONDS"] is demo.TEST_AUTH_SESSION_TTL_SECONDS
+    )
+    for module in (dependencies, auth_service, session_repo, api_test_auth):
+        source = inspect.getsource(module)
+        assert "demo-admin" not in source
+        assert "demo-user" not in source

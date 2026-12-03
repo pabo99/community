@@ -7,11 +7,13 @@ browser. Methods never commit; the caller owns the transaction boundary.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import Session
 
+from app.models.external_identity import PROVIDER_GITHUB, ExternalIdentity
 from app.models.session import OAuthState, UserSession
 
 
@@ -76,6 +78,27 @@ class SessionRepository:
     def get_by_token_hash(self, token_hash: str) -> UserSession | None:
         stmt = select(UserSession).where(UserSession.token_hash == token_hash)
         return self._session.scalars(stmt).one_or_none()
+
+    def get_with_demo_flag(
+        self, token_hash: str, demo_provider_user_ids: Collection[str]
+    ) -> tuple[UserSession, bool] | None:
+        """Fetch a session and whether its person has a demo identity, in ONE query.
+
+        ``is_demo`` is an EXISTS subquery on ``external_identities`` matching
+        provider ``github`` and a ``provider_user_id`` in the given exact ids.
+        """
+        is_demo = exists().where(
+            ExternalIdentity.person_id == UserSession.person_id,
+            ExternalIdentity.provider == PROVIDER_GITHUB,
+            ExternalIdentity.provider_user_id.in_(list(demo_provider_user_ids)),
+        )
+        stmt = select(UserSession, is_demo.label("is_demo")).where(
+            UserSession.token_hash == token_hash
+        )
+        row = self._session.execute(stmt).one_or_none()
+        if row is None:
+            return None
+        return row[0], bool(row[1])
 
     def delete_session(self, user_session: UserSession) -> None:
         self._session.delete(user_session)

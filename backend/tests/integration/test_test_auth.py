@@ -254,7 +254,7 @@ def test_login_204_cookies_and_hashed_session(seeded, settings, handle: str) -> 
     for header in (sess, csrf):
         assert "samesite=lax" in header.lower()
         assert "Path=/" in header
-        assert f"Max-Age={settings.session_ttl_seconds}" in header
+        assert "Max-Age=28800" in header  # demo sessions: fixed 8 h TTL
         assert "secure" not in header.lower()
     assert _count(session, UserSession) == before[3] + 1
     assert _snapshot(session)[:3] == before[:3]
