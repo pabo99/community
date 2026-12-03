@@ -225,10 +225,37 @@ seed).
   other environment the API, worker, scheduler and CLIs all refuse to start.
 - **Not mounted when disabled:** the route does not exist (404, absent from
   OpenAPI). When mounted, every request re-checks the flag and environment (404).
-- **Request:** JSON `{"handle": "admin"}` or `{"handle": "user"}` only (anything
-  else is 422). It resolves the exact `demo-admin` / `demo-user` identities from
+- **Request:** JSON `{"handle": "admin"}` or `{"handle": "user"}` only (any other
+  body is 422, after the header checks below). It resolves the exact `demo-admin` / `demo-user` identities from
   `demo_users_v1`; it never creates users, identities or roles. Success returns
   `204 No Content` with the normal session and CSRF cookies (same flags as OAuth).
+- **Login-CSRF protection (hardening C):** the endpoint requires
+  `Content-Type: application/json` (case-insensitive; the only accepted parameter
+  is a single `charset=utf-8`, optionally quoted). Anything else (missing, empty,
+  `text/plain`, form types, `multipart/form-data`, `+json` types, several values,
+  other charsets, unknown or repeated parameters) gets `415` with a fixed message.
+  A request carrying a `Sec-Fetch-Site` header other than `same-origin` or `none`
+  (e.g. `cross-site`, `same-site`, empty, unknown) gets `403` with a fixed message.
+  Clients that do not send `Sec-Fetch-Site` (curl, CI, test clients) are allowed.
+  Precedence: gate `404` > `Sec-Fetch-Site` `403` > Content-Type `415` > body `422`
+  (a rejected request never reaches body parsing, identity lookup or session
+  creation, and sets no cookie). Browsers on other localhost ports or origins send
+  `Sec-Fetch-Site: same-site`/`cross-site` and are rejected. The `422` bodies never
+  echo submitted values. Example:
+  `curl -i -X POST http://127.0.0.1:8000/api/test-auth/login -H 'Content-Type: application/json' -d '{"handle":"admin"}'`.
+  The frontend's `apiPost` already sends a JSON `Content-Type` when given a body, so
+  the login call (M1-13c) must always pass a JSON body (`{handle}`).
+- **Remaining exposure (do not over-read this protection):** loopback binding limits
+  network reachability only; it does not stop a browser on the same machine from
+  aiming requests at `localhost`. Vite's default `server.cors` answers preflights
+  for every `localhost`/`127.0.0.1`/`[::1]` origin on any port, and its proxy
+  forwards the request (with `Origin` and `Sec-Fetch-Site`) to the API, which has no
+  CORS/Origin check. Hardening C blocks these requests in browsers that send
+  `Sec-Fetch-Site`; browsers that do not (e.g. Safari < 16.4, Firefox < 90) are not
+  blocked from a cross-port `application/json` login. Non-browser local processes
+  and same-origin scripts (XSS) can always log in while the flag is on. Possible
+  follow-ups, not implemented: `server.cors: false` in `vite.config.ts`, an
+  api-side `Origin` check. Details: `.agents/tasks/m1-13b/vite-cors-investigation.md`.
 - **Errors:** `404` if the demo seed has not been run; `409` if the demo identities
   are inconsistent (e.g. admin without `superadmin`, user with a role, extra
   identities). No session or cookie is issued in either case.

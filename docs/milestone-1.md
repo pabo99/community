@@ -463,6 +463,8 @@ Make local UI/product development possible without real external credentials.
 
 - 13a (environment-restricted demo users seed `demo_users_v1`): implemented.
 - 13b (environment-restricted backend test authentication: `POST /api/test-auth/login`, `GET /api/auth/config`, `TEST_AUTH_ENABLED` on the Compose `api` service): implemented.
+- Hardening A (demo-session gating: demo sessions rejected with 401 while test auth is inactive, 8-hour demo TTL): implemented and manually accepted. Compose API/frontend ports bind to loopback by default (implemented, accepted).
+- Hardening C (test-login CSRF: `Content-Type: application/json` required, `Sec-Fetch-Site` validation): implemented; manual acceptance pending.
 - 13c (frontend), 13d (docs/acceptance): pending.
 
 ---

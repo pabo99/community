@@ -26,6 +26,7 @@ pytestmark = pytest.mark.integration
 
 _URL = "/api/test-auth/login"
 _GH = GitHubUser(id="777", login="real", name="Real")
+_JSON = {"Content-Type": "application/json"}
 
 
 def _settings() -> Settings:
@@ -117,11 +118,12 @@ def test_422_does_not_echo_secret_value(seeded) -> None:  # type: ignore[no-unty
     assert not resp.headers.get_list("set-cookie")
 
 
-def test_missing_body_and_form_encoded(seeded) -> None:  # type: ignore[no-untyped-def]
+def test_missing_body_with_json_content_type_is_422(seeded) -> None:  # type: ignore[no-untyped-def]
     client, session = seeded
     before = _snapshot(session)
-    assert client.post(_URL).status_code == 422
-    assert client.post(_URL, data={"handle": "admin"}).status_code == 422
+    resp = client.post(_URL, headers=_JSON)
+    assert resp.status_code == 422
+    assert not resp.headers.get_list("set-cookie")
     assert _snapshot(session) == before
 
 

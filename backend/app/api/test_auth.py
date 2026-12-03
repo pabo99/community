@@ -8,13 +8,17 @@ or changes roles.
 
 from __future__ import annotations
 
+import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from app.auth.cookies import set_csrf_cookie, set_session_cookie
 from app.auth.demo import TEST_AUTH_SESSION_TTL_SECONDS
+from app.auth.request_guards import is_allowed_fetch_site, is_json_content_type
 from app.config import Settings, get_settings
 from app.db.session import get_db
 from app.schemas.auth import TestAuthLoginRequest
@@ -34,10 +38,61 @@ def require_test_auth_enabled(settings: Settings = Depends(get_settings)) -> Non
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
 
+def reject_disallowed_fetch_site(request: Request) -> None:
+    """403 if a ``Sec-Fetch-Site`` header is present and not same-origin/none."""
+    if not is_allowed_fetch_site(request.headers.getlist("sec-fetch-site")):
+        logger.warning("test_auth_login_rejected reason=fetch_site")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+
+def require_json_content_type(request: Request) -> None:
+    """415 unless ``Content-Type`` is ``application/json`` with valid parameters."""
+    values = request.headers.getlist("content-type")
+    if len(values) != 1 or not is_json_content_type(values[0]):
+        logger.warning("test_auth_login_rejected reason=content_type")
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Content-Type must be application/json",
+        )
+
+
+async def parse_login_body(request: Request) -> TestAuthLoginRequest:
+    """Parse the JSON body after the header guards (FastAPI would otherwise parse
+    and reject the body before any dependency runs). Errors use the standard 422
+    shape but never echo the submitted input."""
+    raw = await request.body()
+    if not raw:
+        raise RequestValidationError(
+            [{"type": "missing", "loc": ("body",), "msg": "Field required"}]
+        )
+    try:
+        payload = json.loads(raw)
+    except ValueError:  # JSONDecodeError and UnicodeDecodeError
+        raise RequestValidationError(
+            [{"type": "json_invalid", "loc": ("body",), "msg": "JSON decode error"}]
+        ) from None
+    try:
+        return TestAuthLoginRequest.model_validate(payload)
+    except ValidationError as exc:
+        errors = exc.errors(include_url=False, include_input=False, include_context=False)
+        # Unknown keys are client-chosen text: report them without echoing the key.
+        raise RequestValidationError(
+            [
+                {**e, "loc": ("body", *e["loc"]) if e["loc"] == ("handle",) else ("body",)}
+                for e in errors
+            ]
+        ) from None
+
+
+# Order matters: gate (404) -> Sec-Fetch-Site (403) -> Content-Type (415) -> body (422).
 router = APIRouter(
     prefix="/api/test-auth",
     tags=["test-auth"],
-    dependencies=[Depends(require_test_auth_enabled)],
+    dependencies=[
+        Depends(require_test_auth_enabled),
+        Depends(reject_disallowed_fetch_site),
+        Depends(require_json_content_type),
+    ],
 )
 
 
@@ -45,9 +100,15 @@ router = APIRouter(
     "/login",
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": TestAuthLoginRequest.model_json_schema()}},
+        }
+    },
 )
 def test_login(
-    body: TestAuthLoginRequest,
+    body: TestAuthLoginRequest = Depends(parse_login_body),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
