@@ -5,7 +5,7 @@
 // tests can mount those components.
 import { vi } from "vitest";
 
-if (!window.matchMedia) {
+if (typeof window !== "undefined" && !window.matchMedia) {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
     matches: false,
     media: query,

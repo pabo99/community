@@ -245,16 +245,28 @@ seed).
   `curl -i -X POST http://127.0.0.1:8000/api/test-auth/login -H 'Content-Type: application/json' -d '{"handle":"admin"}'`.
   The frontend's `apiPost` already sends a JSON `Content-Type` when given a body, so
   the login call (M1-13c) must always pass a JSON body (`{handle}`).
+- **Vite CORS disabled:** `server.cors: false` in `frontend/vite.config.ts`. The
+  app is same-origin through the `/api` proxy, so pages or tools on other origins
+  (other `localhost` ports, Storybook, other local apps) can no longer get a CORS
+  preflight approved by the dev server, and browsers block their cross-origin
+  calls. HMR, host binding, `allowedHosts` and the proxy are unchanged. Cross-origin
+  dev tools must go through the proxy/same origin or use an explicit local
+  `server.cors` override. This change takes effect when the dev server restarts
+  (Vite restarts itself when `vite.config.ts` changes; otherwise restart the
+  `frontend` container). Manual acceptance pending.
 - **Remaining exposure (do not over-read this protection):** loopback binding limits
   network reachability only; it does not stop a browser on the same machine from
-  aiming requests at `localhost`. Vite's default `server.cors` answers preflights
-  for every `localhost`/`127.0.0.1`/`[::1]` origin on any port, and its proxy
-  forwards the request (with `Origin` and `Sec-Fetch-Site`) to the API, which has no
-  CORS/Origin check. Hardening C blocks these requests in browsers that send
-  `Sec-Fetch-Site`; browsers that do not (e.g. Safari < 16.4, Firefox < 90) are not
-  blocked from a cross-port `application/json` login. Non-browser local processes
-  and same-origin scripts (XSS) can always log in while the flag is on. Possible
-  follow-ups, not implemented: `server.cors: false` in `vite.config.ts`, an
+  sending requests to `localhost`. With Vite CORS disabled, other origins can no
+  longer have preflights approved, but Vite still proxies the request (with
+  `Origin` and `Sec-Fetch-Site`) to the API, which has no CORS/Origin check, and
+  "simple" requests need no preflight. Hardening C rejects them in browsers that
+  send `Sec-Fetch-Site` and requires a JSON `Content-Type`. Non-browser local
+  processes (curl, scripts) are not affected by CORS and can log in while the flag
+  is on; same-origin scripts (XSS) can too. Old browsers without `Sec-Fetch-Site`
+  (e.g. Safari < 16.4, Firefox < 90) rely on the JSON requirement, which a
+  cross-port `fetch` can no longer satisfy because the preflight is not approved.
+  None of this replaces the test-auth gate, demo-session gating or the
+  Content-Type/`Sec-Fetch-Site` checks. Possible follow-up, not implemented: an
   api-side `Origin` check. Details: `.agents/tasks/m1-13b/vite-cors-investigation.md`.
 - **Errors:** `404` if the demo seed has not been run; `409` if the demo identities
   are inconsistent (e.g. admin without `superadmin`, user with a role, extra

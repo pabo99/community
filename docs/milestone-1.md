@@ -465,6 +465,7 @@ Make local UI/product development possible without real external credentials.
 - 13b (environment-restricted backend test authentication: `POST /api/test-auth/login`, `GET /api/auth/config`, `TEST_AUTH_ENABLED` on the Compose `api` service): implemented.
 - Hardening A (demo-session gating: demo sessions rejected with 401 while test auth is inactive, 8-hour demo TTL): implemented and manually accepted. Compose API/frontend ports bind to loopback by default (implemented, accepted).
 - Hardening C (test-login CSRF: `Content-Type: application/json` required, `Sec-Fetch-Site` validation): implemented; manual acceptance pending.
+- Vite CORS hardening (`server.cors: false` in `frontend/vite.config.ts`, with regression tests): implemented; manual acceptance pending. M1-13c and M1-13d remain pending, so M1-13 is NOT complete.
 - 13c (frontend), 13d (docs/acceptance): pending.
 
 ---

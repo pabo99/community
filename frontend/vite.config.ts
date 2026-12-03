@@ -17,6 +17,12 @@ export default defineConfig({
     // when running inside the Docker Compose `frontend` container.
     host: true,
     port: 5173,
+    // The app is same-origin through the /api proxy below, so CORS is not
+    // needed. Vite's default would answer preflights itself for any
+    // localhost/127.0.0.1/[::1] origin on any port. Disabling it means other
+    // origins (Storybook, other local apps) cannot call this dev server via
+    // browser CORS; such tools must use the proxy or an explicit override.
+    cors: false,
     // Native file watching is used by default; HMR works through the bind
     // mount. If a host filesystem does not deliver change events into the
     // container, set CHOKIDAR_USEPOLLING=true to enable polling as a fallback.
