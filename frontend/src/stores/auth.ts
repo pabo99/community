@@ -15,11 +15,17 @@ export interface Me {
   is_superadmin: boolean;
 }
 
+export type TestLoginHandle = "admin" | "user";
+export type TestLoginError = "not_available" | "inconsistent" | "rejected" | "failed";
 export const useAuthStore = defineStore("auth", () => {
   const me = ref<Me | null>(null);
   const loading = ref(false);
   const loaded = ref(false);
 
+  const testAuthEnabled = ref(false);
+  const testLoginPending = ref<TestLoginHandle | null>(null);
+  const testLoginError = ref<TestLoginError | null>(null);
+  let testLoginPromise: Promise<void> | null = null;
   const isAuthenticated = () => me.value !== null;
   // UX-only: backend authorization is authoritative. Guards derived from this
   // only hide/show navigation; they never grant access.
@@ -46,6 +52,54 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
+  // The backend is the sole source of truth. Fail closed: only an object whose
+  // test_auth_enabled is exactly true enables the development login UI.
+  async function fetchAuthConfig(): Promise<void> {
+    try {
+      const config = await apiGet<unknown>("/api/auth/config");
+      testAuthEnabled.value =
+        typeof config === "object" &&
+        config !== null &&
+        (config as { test_auth_enabled?: unknown }).test_auth_enabled === true;
+    } catch {
+      testAuthEnabled.value = false;
+    }
+  }
+  function classifyTestLoginError(error: unknown): TestLoginError {
+    if (error instanceof ApiError) {
+      if (error.status === 404) return "not_available";
+      if (error.status === 409) return "inconsistent";
+      if (error.status === 403 || error.status === 415 || error.status === 422) {
+        return "rejected";
+      }
+    }
+    return "failed";
+  }
+  async function runTestLogin(handle: TestLoginHandle): Promise<void> {
+    try {
+      await apiPost("/api/test-auth/login", { handle });
+      await fetchMe();
+      if (me.value === null) {
+        testLoginError.value = "failed";
+      }
+    } catch (error) {
+      me.value = null;
+      testLoginError.value = classifyTestLoginError(error);
+    }
+  }
+  // Ignores a second call while one is pending (returns the same promise).
+  function testLogin(handle: TestLoginHandle): Promise<void> {
+    if (testLoginPromise) {
+      return testLoginPromise;
+    }
+    testLoginError.value = null;
+    testLoginPending.value = handle;
+    testLoginPromise = runTestLogin(handle).finally(() => {
+      testLoginPending.value = null;
+      testLoginPromise = null;
+    });
+    return testLoginPromise;
+  }
   async function logout(): Promise<void> {
     await apiPost("/api/auth/logout");
     me.value = null;
@@ -59,6 +113,11 @@ export const useAuthStore = defineStore("auth", () => {
     isSuperadmin,
     login,
     fetchMe,
+    testAuthEnabled,
+    testLoginPending,
+    testLoginError,
+    fetchAuthConfig,
+    testLogin,
     logout,
   };
 });

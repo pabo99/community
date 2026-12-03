@@ -292,6 +292,16 @@ seed).
   the 8-hour cap. Rejections log one fixed `WARNING` on `app.auth`
   (`demo_session_rejected reason=...`) with no identifiers.
 
+- **Development login UI (M1-13c):** the landing page shows a "Development login"
+  section (Demo Admin / Demo User) only when `GET /api/auth/config` returns exactly
+  `{"test_auth_enabled": true}` and the visitor is not signed in. "Sign in with
+  GitHub" remains the primary option. There is no frontend flag: the backend is
+  the sole source of truth, and any config failure or malformed response hides
+  the section silently. Prerequisites: demo seed applied, `TEST_AUTH_ENABLED=true`
+  on the api container, `development`/`test` environment. Failures show a fixed
+  message in the section (404 seed missing, 409 inconsistent demo accounts,
+  403/415/422 rejected, otherwise "could not sign in"); the user stays signed
+  out. After success the user stays on `/` with the session refreshed.
 Compose passes `TEST_AUTH_ENABLED` (default `false`) to the `api` service only.
 Shell variables override `.env`. Enabling it requires recreating the api container
 (maintainer-run), e.g. `TEST_AUTH_ENABLED=true docker compose up -d api`. Never

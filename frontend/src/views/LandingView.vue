@@ -2,6 +2,7 @@
 import Button from "primevue/button";
 import { onMounted } from "vue";
 
+import DevLoginPanel from "@/components/DevLoginPanel.vue";
 import { useAuthStore } from "@/stores/auth";
 
 // Unauthenticated landing/login view. Signing in starts the GitHub OAuth flow
@@ -10,7 +11,12 @@ const auth = useAuthStore();
 
 onMounted(() => {
   // Resolve current session (no-op/anonymous if not signed in).
-  void auth.fetchMe();
+  // The dev-login config is fetched only when anonymous and never blocks the
+  // GitHub button; failures are silent (fail closed).
+  void auth
+    .fetchMe()
+    .then(() => (auth.isAuthenticated() ? undefined : auth.fetchAuthConfig()))
+    .catch(() => undefined);
 });
 </script>
 
@@ -36,6 +42,7 @@ onMounted(() => {
 
     <div v-else class="flex flex-col items-center gap-2">
       <Button label="Sign in with GitHub" icon="pi pi-github" @click="auth.login()" />
+      <DevLoginPanel v-if="auth.testAuthEnabled" />
     </div>
   </section>
 </template>
