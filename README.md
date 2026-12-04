@@ -79,6 +79,20 @@ not published.
   sessions are additionally rejected by the API itself while test
   authentication is inactive (see "Test authentication").
 
+### End-to-end tests (isolated stack)
+`make test-e2e` is the single entry point for the E2E suite. It builds run-tagged
+images, starts a **separate** Compose project (`community-e2e-<run id>`) with its
+own internal network and a `tmpfs` PostgreSQL, applies the migrations and seeds,
+serves the built frontend with `vite preview`, runs Playwright in the pinned runner
+image, keeps logs and reports under `e2e/logs/<run id>`, `e2e/test-results/<run id>`
+and `e2e/playwright-report/<run id>`, and always tears the stack down. It publishes
+no ports, never reads the root `.env`, and never touches the development stack or its
+data, so it can run while `make up` is running. `E2E_RUN_ID=<id>` selects the run id
+(generated when unset); `make e2e-clean RUN=<id>` removes the artifacts of one run.
+The Compose text-level tests run in `make test-backend`; the script-level tests run
+only in `make test-e2e-scripts`, which `make test-backend` does not include.
+Details, isolation guarantees and limits: [e2e/README.md](e2e/README.md).
+
 ### Backend
 
 The `api` service runs the FastAPI backend with hot reload in development.

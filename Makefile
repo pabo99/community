@@ -6,6 +6,7 @@
 COMPOSE := docker compose
 
 .PHONY: up down logs logs-api logs-worker test test-backend test-frontend test-e2e \
+        test-e2e-scripts e2e-clean e2e-prune \
         db-up test-db-create migrate migration lint format format-check db-shell \
         bootstrap-admins seed demo-job \
         scheduler-build scheduler-up scheduler-demo-up scheduler-second \
@@ -52,11 +53,12 @@ test-db-create: db-up
 # Runs the full backend suite (unit + real-PostgreSQL integration). Ensures the
 # database service is up/healthy and the test database exists first, so no
 # `make up` is required beforehand. Joins the compose network to reach db.
-# Compose/env-example configuration tests need docker-compose.yml and
-# .env.example: only those two single files are mounted, read-only (.env is never
-# mounted, nor the Docker socket or the whole repository).
+# Compose/env-example configuration tests need docker-compose.yml, .env.example
+# and the E2E stack definition: only those single files are mounted, read-only
+# (.env is never mounted, nor the Docker socket or the whole repository).
 test-backend: test-db-create
-	$(COMPOSE) run --rm -v ./backend:/app -v ./docker-compose.yml:/docker-compose.yml:ro -v ./.env.example:/.env.example:ro -w /app api \
+	$(COMPOSE) run --rm -v ./backend:/app -v ./docker-compose.yml:/docker-compose.yml:ro -v ./.env.example:/.env.example:ro \
+	  -v ./e2e/docker-compose.e2e.yml:/e2e/docker-compose.e2e.yml:ro -v ./e2e/e2e.env:/e2e/e2e.env:ro -w /app api \
 	  uv run --frozen --group dev pytest
 
 # Runs the frontend unit suite once (not watch mode) in the frontend image.
@@ -66,8 +68,25 @@ FRONTEND_RUN := $(COMPOSE) run --rm --no-deps frontend
 test-frontend:
 	$(FRONTEND_RUN) npm run test:run
 
+# Isolated E2E run (single entry point, M1-14b): builds run-tagged images, starts
+# an isolated stack (own Compose project, internal network, tmpfs database, no
+# published ports, scrubbed environment), runs Playwright in the pinned runner,
+# preserves logs and reports under e2e/*/<run id>, and always tears the stack
+# down. Never touches the development stack. Optional variables (read by the
+# script, never interpolated by the shell here):
+#   E2E_RUN_ID=<id>  E2E_RUN_TIMEOUT=<seconds>  E2E_ARGS="tests/stack.spec.ts"
 test-e2e:
-	@echo "test-e2e: Playwright E2E is introduced in M1-14."
+	@bash e2e/scripts/test-e2e.sh
+# Remove the artifacts of ONE run: make e2e-clean RUN=<run id>
+e2e-clean:
+	@bash e2e/scripts/e2e-clean.sh "$$RUN"
+# List leftover E2E projects (dry run); CONFIRM=1 removes them (project scoped).
+e2e-prune:
+	@bash e2e/scripts/e2e-prune.sh
+# Offline behavioral tests of the E2E shell scripts (no network, read-only mount).
+test-e2e-scripts:
+	docker run --rm --network none --user "$$(id -u):$$(id -g)" -v ./e2e:/e2e:ro -w /e2e node:22-slim \
+	  node --test scripts/e2e-scripts.test.mjs
 
 # --- Database / migrations ---
 # Apply all migrations up to head against the development database. Ensures the

@@ -559,6 +559,12 @@ Configure Playwright and cover the milestone's core vertical path.
 
 **Dependencies:** M1-10, M1-13.
 
+**Status: in progress, NOT complete.** Increments:
+
+- M1-14a (done): Playwright workspace and pinned runner image.
+- M1-14b (implemented; maintainer acceptance pending): isolated Docker Compose stack and `make test-e2e` (own project per run, internal network, `tmpfs` database, migrations and seed, built frontend through `vite preview`, shared frontend network namespace so the origin is `http://localhost:4173`, no published ports, scrubbed environment, per-run artifacts and cleanup). Automated and agent-run evidence is recorded in the implementation report; manual maintainer acceptance has not been performed. Specs for the harness and journeys are not part of this increment.
+- M1-14c to M1-14f and M1-15: pending (harness and guards, the admin → edition journey, role/session coverage, documentation, CI).
+
 ---
 
 ### M1-15 — Add GitHub Actions CI

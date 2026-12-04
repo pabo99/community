@@ -2,3 +2,6 @@
 # cookies. Never commit it. (Dependencies and reports are already ignored by the
 # repository root .gitignore.)
 .auth/
+
+# Compose logs and run summaries written by scripts/test-e2e.sh (per run).
+logs/

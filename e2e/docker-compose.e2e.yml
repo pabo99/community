@@ -1,0 +1,151 @@
+# Isolated, standalone Compose stack for the E2E suite (M1-14b).
+#
+# NOT an overlay of ../docker-compose.yml: it shares no service, network, volume,
+# port or env_file with the development stack. Every invocation is made by
+# scripts/test-e2e.sh, which always passes:
+#   --project-directory <this directory>  -f <this file>  --env-file e2e.env
+#   -p community-e2e-<run id>
+# under a scrubbed environment (see scripts/e2e-lib.sh). The project name is
+# deliberately NOT set in this file so it can never be reused by accident.
+#
+# Properties: no published ports; one internal network (no external egress); the
+# database lives on tmpfs; the migration sources are mounted read-only; test
+# authentication is enabled only on the E2E `api` service; images are tagged per
+# run (never `latest`). No worker and no scheduler.
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    # Throwaway database: durability is irrelevant, speed is not.
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
+    tmpfs:
+      - /var/lib/postgresql/data:size=256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    labels: &e2e-labels
+      community.e2e: "true"
+      community.e2e.run: ${E2E_RUN_ID:?}
+    networks: [e2e]
+
+  # One-shot: apply every migration to the empty database, then the seeds
+  # (ENVIRONMENT=test also runs demo_users_v1). Any failure fails the whole run.
+  # The backend image has no alembic.ini/migrations, so exactly those two paths
+  # are mounted read-only.
+  migrate:
+    image: &api-image community-e2e-${E2E_RUN_ID:?}-api:${E2E_RUN_ID:?}
+    pull_policy: never
+    restart: "no"
+    command: ["sh", "-c", "alembic upgrade head && python -m app.cli.seed"]
+    environment:
+      ENVIRONMENT: test
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../backend/alembic.ini:/app/alembic.ini:ro
+      - ../backend/migrations:/app/migrations:ro
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      db:
+        condition: service_healthy
+    labels: *e2e-labels
+    networks: [e2e]
+
+  api:
+    build:
+      context: ../backend
+      labels: *e2e-labels
+    image: *api-image
+    pull_policy: never
+    # Default image command: uvicorn without --reload, no bind mounts.
+    environment:
+      ENVIRONMENT: test
+      TEST_AUTH_ENABLED: "true"
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+      PYTHONDONTWRITEBYTECODE: "1"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    labels: *e2e-labels
+    networks: [e2e]
+
+  # Production build served by `vite preview` on loopback inside its own network
+  # namespace; /api is proxied to the API service. The healthcheck goes through
+  # the proxy and requires the test-auth gate to be open in this stack.
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: ../e2e/frontend.Dockerfile
+      labels: *e2e-labels
+    image: community-e2e-${E2E_RUN_ID:?}-frontend:${E2E_RUN_ID:?}
+    pull_policy: never
+    environment:
+      VITE_API_PROXY_TARGET: http://api:8000
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/auth/config').then(r=>r.json()).then(j=>process.exit(j.test_auth_enabled===true?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+      start_period: 5s
+    depends_on:
+      api:
+        condition: service_healthy
+    labels: *e2e-labels
+    networks: [e2e]
+
+  # Started with `compose run` (never `up`). Shares the frontend's network
+  # namespace, so the browser origin is exactly http://localhost:4173 and the API
+  # is reachable only through the same-origin proxy. Runs as the invoking host
+  # user so every artifact belongs to that user.
+  playwright:
+    build:
+      context: .
+      labels: *e2e-labels
+    image: community-e2e-${E2E_RUN_ID:?}-runner:${E2E_RUN_ID:?}
+    pull_policy: never
+    network_mode: "service:frontend"
+    user: "${E2E_UID:?}:${E2E_GID:?}"
+    # Dedicated private /dev/shm (Chromium); no host IPC.
+    shm_size: 1gb
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      E2E_RUN_ID: ${E2E_RUN_ID:?}
+      E2E_BASE_URL: http://localhost:4173
+    volumes:
+      - ./test-results/${E2E_RUN_ID:?}:/e2e/test-results/${E2E_RUN_ID:?}
+      - ./playwright-report/${E2E_RUN_ID:?}:/e2e/playwright-report/${E2E_RUN_ID:?}
+    depends_on:
+      frontend:
+        condition: service_healthy
+    labels: *e2e-labels
+
+networks:
+  # No route to the outside world: Chromium cannot reach external destinations.
+  e2e:
+    internal: true
+    labels:
+      community.e2e: "true"

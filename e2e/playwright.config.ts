@@ -4,11 +4,11 @@ import { defineConfig, devices } from "@playwright/test";
 // runs never overwrite each other and cleanup can target a single run. The
 // same value is intended to name the Compose project (M1-14b), which is why it
 // is restricted to a conservative, Compose-safe alphabet.
-const RUN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const RUN_ID_PATTERN = /^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$/;
 const runId = process.env.E2E_RUN_ID ?? "local";
 if (!RUN_ID_PATTERN.test(runId)) {
   throw new Error(
-    `E2E_RUN_ID must match ${RUN_ID_PATTERN} (lowercase letters, digits, "-" and "_", max 40 characters).`,
+    `E2E_RUN_ID must match ${RUN_ID_PATTERN} (lowercase letters, digits and "-", starting and ending with a letter or digit, max 40 characters).`,
   );
 }
 
